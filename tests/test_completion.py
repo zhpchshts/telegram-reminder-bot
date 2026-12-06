@@ -110,6 +110,78 @@ def claim_occurrence(reminder_id: int, *, token: str = "claim-1"):
     )
 
 
+@pytest.fixture
+def publication_clock(monkeypatch):
+    class Clock(datetime):
+        current = datetime(2026, 7, 18, 9, 1, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return cls.current.replace(tzinfo=None)
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(completion_service_module, "datetime", Clock)
+    monkeypatch.setattr(database_module, "datetime", Clock)
+    return Clock
+
+
+def prepare_pending_publication(monkeypatch, tmp_path, *, clock):
+    monkeypatch.setattr(database_module, "DB_PATH", tmp_path / "publication.db")
+    completed_at = clock.current
+    sent_at = datetime(2026, 7, 18, 9, 0, tzinfo=UTC)
+    clock.current = sent_at
+    database_module.init_db()
+    reminder_id = create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Закрыть задачу",
+        schedule_type="once",
+        start_at=sent_at,
+        timezone="UTC",
+        delete_after_two_days=True,
+        requires_completion=True,
+        repeat_interval_minutes=60,
+    )
+    claim = claim_completion_occurrence_delivery(
+        reminder_id=reminder_id,
+        expected_revision=1,
+        scheduled_for_utc=sent_at,
+        rendered_text="Закрыть задачу",
+        claim_token="initial-send",
+        now=sent_at,
+        stale_before=sent_at - timedelta(minutes=2),
+    )
+    occurrence_id = claim["occurrence_id"]
+    activate_claimed_completion_occurrence(
+        occurrence_id=occurrence_id,
+        claim_token="initial-send",
+        message_id=50,
+        sent_at=sent_at,
+    )
+    clock.current = completed_at
+    result = complete_completion_occurrence(
+        occurrence_id=occurrence_id,
+        chat_id=100,
+        callback_message_id=50,
+        callback_message_sent_at=sent_at,
+        user_id=200,
+        display_name="Участник",
+        completed_at=completed_at,
+    )
+    assert result["outcome"] == "completing"
+    assert get_active_reminder_from_db(reminder_id) is None
+    assert database_module.get_reminder_from_db(reminder_id)["status"] == "sent"
+    return reminder_id, occurrence_id
+
+
+def read_completion_occurrence(occurrence_id):
+    with database_module.get_connection() as connection:
+        return connection.execute(
+            "SELECT * FROM reminder_completion_occurrences WHERE id = ?",
+            (occurrence_id,),
+        ).fetchone()
+
+
 def test_activation_and_watermark_are_committed_together(monkeypatch, tmp_path) -> None:
     reminder_id = prepare_database(monkeypatch, tmp_path)
     claim = claim_occurrence(reminder_id)
@@ -943,6 +1015,61 @@ def test_sender_keeps_message_completed_by_fast_callback(monkeypatch, tmp_path) 
     assert bot.deleted == []
 
 
+def test_sender_keeps_fast_callback_source_when_final_publication_fails(
+    monkeypatch, tmp_path, publication_clock
+) -> None:
+    reminder_id = prepare_database(monkeypatch, tmp_path, delete_after_two_days=True)
+    reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
+
+    class FastCallbackBot(FakeBot):
+        async def send_message(self, **kwargs):
+            if "reply_markup" not in kwargs:
+                self.sent.append(kwargs)
+                raise RuntimeError("temporary network failure")
+            message = await super().send_message(**kwargs)
+            callback_data = kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            self.occurrence_id = int(callback_data.split(":")[1])
+            response = await process_completion_callback(
+                self,
+                occurrence_id=self.occurrence_id,
+                chat_id=100,
+                callback_message_id=message.message_id,
+                callback_message_sent_at=message.date,
+                user_id=200,
+                display_name="Участник",
+            )
+            assert response == "Отмечено как выполненное."
+            return message
+
+    bot = FastCallbackBot()
+    bot.sent_at = publication_clock.current
+    result = asyncio.run(
+        deliver_completion_occurrence(
+            bot,
+            reminder,
+            datetime(2026, 7, 18, 8, 0, tzinfo=UTC),
+            "Проверить релиз",
+        )
+    )
+
+    assert result == "sent"
+    assert len(bot.sent) == 2
+    assert bot.deleted == bot.edited_text == bot.edited_markup == []
+    occurrence = read_completion_occurrence(bot.occurrence_id)
+    assert occurrence["status"] == "completing"
+    assert occurrence["current_message_id"] == 10
+    assert occurrence["completed_by_user_id"] == 200
+    assert occurrence["next_repeat_at_utc"] is None
+    assert occurrence["completion_next_attempt_at_utc"] == "2026-07-18T09:02:00+00:00"
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM reminder_message_deletion_queue"
+            ).fetchone()[0]
+            == 0
+        )
+
+
 def test_update_during_send_prevents_activation_and_deletes_extra_message(
     monkeypatch, tmp_path
 ) -> None:
@@ -1174,7 +1301,7 @@ def test_completion_with_auto_delete_sends_final_and_queues_both_messages(
     )
 
 
-def test_auto_delete_completion_is_awaiting_while_completing(
+def test_auto_delete_completion_is_confirmed_while_publication_is_pending(
     monkeypatch, tmp_path
 ) -> None:
     reminder_id = prepare_database(
@@ -1201,91 +1328,123 @@ def test_auto_delete_completion_is_awaiting_while_completing(
     )
 
     assert result["outcome"] == "completing"
-    reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
-    assert reminder.awaiting_completion is True
-
-
-def test_terminal_final_send_and_fallback_failure_are_logically_completed(
-    monkeypatch, tmp_path
-) -> None:
-    monkeypatch.setattr(database_module, "DB_PATH", tmp_path / "terminal-final.db")
-    database_module.init_db()
-    reminder_id = create_reminder_in_db(
-        chat_id=100,
-        reminder_text="Закрыть задачу",
-        schedule_type="once",
-        start_at=datetime(2026, 7, 18, 12, 0),
-        timezone="UTC",
-        delete_after_two_days=True,
-        requires_completion=True,
-        repeat_interval_minutes=60,
+    reminder = build_reminder_read_data(
+        database_module.get_reminder_from_db(reminder_id)
     )
-    reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
-
-    class TerminalFinalBot(FakeBot):
-        async def send_message(self, **kwargs):
-            if self.sent:
-                raise TelegramForbiddenError(
-                    method=SendMessage(chat_id=100, text=kwargs["text"]),
-                    message="Forbidden",
-                )
-            return await super().send_message(**kwargs)
-
-        async def edit_message_text(self, **kwargs):
-            raise TelegramForbiddenError(
-                method=SendMessage(chat_id=100, text=kwargs["text"]),
-                message="Forbidden",
-            )
-
-        async def edit_message_reply_markup(self, **kwargs):
-            raise TelegramForbiddenError(
-                method=SendMessage(chat_id=100, text="fallback"),
-                message="Forbidden",
-            )
-
-    bot = TerminalFinalBot()
-    asyncio.run(
-        deliver_completion_occurrence(
-            bot,
-            reminder,
-            datetime(2026, 7, 18, 8, 0, tzinfo=UTC),
-            "Закрыть задачу",
-        )
-    )
-    asyncio.run(
-        process_completion_callback(
-            bot,
-            occurrence_id=1,
+    assert reminder.awaiting_completion is False
+    occurrence = read_completion_occurrence(claim["occurrence_id"])
+    assert occurrence["completed_by_user_id"] == 200
+    assert occurrence["completed_at_utc"] == "2026-07-18T09:01:00+00:00"
+    assert occurrence["next_repeat_at_utc"] is None
+    response = asyncio.run(
+        claim_completion_callback(
+            occurrence_id=claim["occurrence_id"],
             chat_id=100,
-            callback_message_id=10,
-            callback_message_sent_at=bot.sent_at,
+            callback_message_id=50,
+            callback_message_sent_at=datetime(2026, 7, 18, 9, 0, tzinfo=UTC),
             user_id=200,
             display_name="Участник",
         )
     )
+    assert response["response_text"] == "Уже отмечено выполненным."
+    assert response["action"] == "none"
 
-    with database_module.get_connection() as connection:
-        occurrence = connection.execute(
-            "SELECT * FROM reminder_completion_occurrences"
-        ).fetchone()
-        parent_status = connection.execute(
-            "SELECT status FROM reminders WHERE id = ?",
-            (reminder_id,),
-        ).fetchone()[0]
-    assert occurrence["status"] == "completed"
-    assert occurrence["completion_delivery_status"] == "failed"
-    assert occurrence["completion_claim_token"] is None
-    assert occurrence["completion_next_attempt_at_utc"] is None
-    assert occurrence["next_repeat_at_utc"] is None
-    assert parent_status == "sent"
-    assert (
-        get_due_completion_occurrences(
-            now=datetime.now(UTC) + timedelta(days=1),
-            stale_before=datetime.now(UTC),
-            limit=10,
-        )
-        == []
+
+@pytest.mark.parametrize("error_kind", ["temporary", "forbidden"])
+def test_failed_publication_uses_confirmed_schedule_without_changing_source(
+    monkeypatch, tmp_path, publication_clock, error_kind
+) -> None:
+    reminder_id, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
     )
+    attempted_at = []
+
+    class FailingPublicationBot(FakeBot):
+        async def send_message(self, **kwargs):
+            self.sent.append(kwargs)
+            attempted_at.append(publication_clock.current)
+            if error_kind == "forbidden":
+                raise TelegramForbiddenError(
+                    method=SendMessage(chat_id=100, text=kwargs["text"]),
+                    message="Forbidden",
+                )
+            raise RuntimeError("temporary network failure")
+
+    bot = FailingPublicationBot()
+    planned_attempts = [
+        "2026-07-18T09:01:00+00:00",
+        "2026-07-18T09:02:00+00:00",
+        "2026-07-18T09:11:00+00:00",
+        "2026-07-18T10:01:00+00:00",
+    ]
+    for index, scheduled_at in enumerate(planned_attempts):
+        publication_clock.current = datetime.fromisoformat(scheduled_at)
+        if index == 0:
+            assert (
+                asyncio.run(publish_completion_occurrence(bot, occurrence_id))
+                == "publication_rescheduled"
+            )
+        else:
+            asyncio.run(process_due_completion_occurrences(bot))
+        assert len(attempted_at) == index + 1
+        occurrence = read_completion_occurrence(occurrence_id)
+        assert occurrence["next_repeat_at_utc"] is None
+        assert occurrence["completion_last_error"] is None
+        assert occurrence["completion_claim_token"] is None
+        assert occurrence["completion_claimed_at_utc"] is None
+        if index < 3:
+            assert occurrence["status"] == "completing"
+            next_attempt = planned_attempts[index + 1]
+            assert occurrence["completion_next_attempt_at_utc"] == next_attempt
+            publication_clock.current = datetime.fromisoformat(
+                next_attempt
+            ) - timedelta(seconds=1)
+            asyncio.run(process_due_completion_occurrences(bot))
+            assert len(attempted_at) == index + 1
+
+    assert attempted_at == [datetime.fromisoformat(value) for value in planned_attempts]
+    assert bot.sent == [{"chat_id": 100, "text": "Закрыть задачу\n\n✅ Выполнено"}] * 4
+    assert bot.edited_text == []
+    assert bot.edited_markup == []
+    assert bot.deleted == []
+    assert occurrence["status"] == "completed"
+    assert occurrence["completion_delivery_status"] is None
+    assert occurrence["completion_message_id"] is None
+    assert occurrence["completion_next_attempt_at_utc"] is None
+    assert occurrence["completion_attempts"] == 0
+    assert occurrence["current_message_id"] == 50
+    assert occurrence["completed_at_utc"] == "2026-07-18T09:01:00+00:00"
+    assert occurrence["completed_by_user_id"] == 200
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT status FROM reminders WHERE id = ?", (reminder_id,)
+            ).fetchone()[0]
+            == "sent"
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM reminder_message_deletion_queue"
+            ).fetchone()[0]
+            == 0
+        )
+    publication_clock.current = datetime(2026, 7, 19, 10, 1, tzinfo=UTC)
+    asyncio.run(process_due_completion_occurrences(bot))
+    response = asyncio.run(
+        process_completion_callback(
+            bot,
+            occurrence_id=occurrence_id,
+            chat_id=100,
+            callback_message_id=50,
+            callback_message_sent_at=datetime(2026, 7, 18, 9, 0, tzinfo=UTC),
+            user_id=300,
+            display_name="Другой участник",
+        )
+    )
+    assert response == "Уже отмечено выполненным."
+    assert dict(read_completion_occurrence(occurrence_id)) == dict(occurrence)
+    assert bot.edited_text == bot.edited_markup == bot.deleted == []
+    assert len(attempted_at) == 4
 
 
 def test_checkpoint_recovery_finalizes_without_resending(monkeypatch, tmp_path) -> None:
@@ -1310,6 +1469,12 @@ def test_checkpoint_recovery_finalizes_without_resending(monkeypatch, tmp_path) 
         display_name="Участник",
         completed_at=datetime(2026, 7, 18, 9, 1, tzinfo=UTC),
     )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminder_completion_occurrences SET completion_attempts = 10, "
+            "completion_last_error = 'legacy delivery error' WHERE id = ?",
+            (claim["occurrence_id"],),
+        )
     publication_claim = claim_completion_publication(
         occurrence_id=claim["occurrence_id"],
         claim_token="publication-1",
@@ -1353,6 +1518,10 @@ def test_checkpoint_recovery_finalizes_without_resending(monkeypatch, tmp_path) 
             "SELECT status, completion_message_id FROM reminder_completion_occurrences"
         ).fetchone()
     assert tuple(occurrence) == ("completed", 88)
+    completed = read_completion_occurrence(claim["occurrence_id"])
+    assert completed["completion_attempts"] == 0
+    assert completed["completion_last_error"] is None
+    assert completed["completion_delivery_status"] == "sent"
 
 
 def test_finalization_queue_rolls_back_as_one_transaction(
@@ -1426,7 +1595,7 @@ def test_finalization_queue_rolls_back_as_one_transaction(
 
 
 def test_new_planned_occurrence_can_activate_while_old_one_completes(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, publication_clock
 ) -> None:
     reminder_id = prepare_database(
         monkeypatch,
@@ -1449,6 +1618,16 @@ def test_new_planned_occurrence_can_activate_while_old_one_completes(
         display_name="Участник",
         completed_at=datetime(2026, 7, 18, 9, 1, tzinfo=UTC),
     )
+
+    async def fail_first_publication(**kwargs):
+        raise RuntimeError("temporary network failure")
+
+    failing_bot = FakeBot()
+    failing_bot.send_message = fail_first_publication
+    assert (
+        asyncio.run(publish_completion_occurrence(failing_bot, older["occurrence_id"]))
+        == "publication_rescheduled"
+    )
     newer = claim_completion_occurrence_delivery(
         reminder_id=reminder_id,
         expected_revision=1,
@@ -1468,7 +1647,9 @@ def test_new_planned_occurrence_can_activate_while_old_one_completes(
         == "activated"
     )
 
+    publication_clock.current = datetime(2026, 7, 18, 10, 1, tzinfo=UTC)
     bot = FakeBot()
+    bot.sent_at = publication_clock.current
     asyncio.run(publish_completion_occurrence(bot, older["occurrence_id"]))
 
     with database_module.get_connection() as connection:
@@ -1488,6 +1669,8 @@ def test_new_planned_occurrence_can_activate_while_old_one_completes(
         ("2026-07-18T10:00:00+00:00", "active"),
     ]
     assert watermark == "2026-07-18T10:00:00+00:00"
+    reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
+    assert reminder.awaiting_completion is True
 
 
 def test_old_callback_copy_and_current_message_are_both_queued(
@@ -1650,97 +1833,418 @@ def test_final_publication_retry_after_does_not_resume_repeats(
     assert retry_at >= before + timedelta(seconds=599)
 
 
-@pytest.mark.parametrize(
-    ("previous_attempts", "expected_outcome"),
-    [(8, "publication_rescheduled"), (9, "completed_with_delivery_failure")],
-    ids=["ninth-failure-retries", "tenth-failure-finishes"],
-)
-def test_transient_publication_failures_retry_until_attempt_limit(
-    monkeypatch, tmp_path, previous_attempts, expected_outcome
+@pytest.mark.parametrize("legacy_active_parent", [False, True])
+def test_publication_retry_survives_restart_without_repeating_once_reminder(
+    monkeypatch, tmp_path, publication_clock, legacy_active_parent
 ) -> None:
-    reminder_id = prepare_database(monkeypatch, tmp_path, delete_after_two_days=True)
-    claim = claim_occurrence(reminder_id)
-    sent_at = datetime(2026, 7, 18, 9, 0, tzinfo=UTC)
-    activate_claimed_completion_occurrence(
-        occurrence_id=claim["occurrence_id"],
-        claim_token="claim-1",
-        message_id=50,
-        sent_at=sent_at,
-    )
-    result = complete_completion_occurrence(
-        occurrence_id=claim["occurrence_id"],
-        chat_id=100,
-        callback_message_id=50,
-        callback_message_sent_at=sent_at,
-        user_id=200,
-        display_name="Участник",
-        completed_at=sent_at + timedelta(minutes=1),
-    )
-    assert result["outcome"] == "completing"
-    with database_module.get_connection() as connection:
-        connection.execute(
-            "UPDATE reminder_completion_occurrences SET completion_attempts = ? "
-            "WHERE id = ?",
-            (previous_attempts, claim["occurrence_id"]),
-        )
+    from app import scheduler as scheduler_module
 
-    class FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            fixed = datetime(2026, 7, 18, 9, 2, tzinfo=UTC)
-            return fixed if tz is not None else fixed.replace(tzinfo=None)
+    reminder_id, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
 
     class FailingPublicationBot(FakeBot):
         async def send_message(self, **kwargs):
             self.sent.append(kwargs)
             raise RuntimeError("temporary network failure")
 
-    monkeypatch.setattr(completion_service_module, "datetime", FrozenDateTime)
-    monkeypatch.setattr(database_module, "datetime", FrozenDateTime)
-    bot = FailingPublicationBot()
-
+    first_bot = FailingPublicationBot()
     assert (
-        asyncio.run(publish_completion_occurrence(bot, claim["occurrence_id"]))
-        == expected_outcome
+        asyncio.run(publish_completion_occurrence(first_bot, occurrence_id))
+        == "publication_rescheduled"
+    )
+    assert (
+        read_completion_occurrence(occurrence_id)["completion_next_attempt_at_utc"]
+        == "2026-07-18T09:02:00+00:00"
+    )
+    if legacy_active_parent:
+        # Older versions kept confirmed once reminders active until publication.
+        with database_module.get_connection() as connection:
+            connection.execute(
+                "UPDATE reminders SET status = 'active' WHERE id = ?",
+                (reminder_id,),
+            )
+
+    # Restore from the same database after the +1 and +10 minute slots passed.
+    publication_clock.current = datetime(2026, 7, 18, 9, 20, tzinfo=UTC)
+    database_module.init_db()
+    restarted_bot = FailingPublicationBot()
+    monkeypatch.setattr(scheduler_module, "datetime", publication_clock)
+    monkeypatch.setattr(
+        scheduler_module,
+        "scheduler",
+        SimpleNamespace(
+            add_job=lambda *args, **kwargs: None, get_job=lambda job_id: None
+        ),
+    )
+    asyncio.run(scheduler_module.restore_active_reminders(restarted_bot))
+    assert restarted_bot.sent == []
+    assert (
+        get_active_reminder_from_db(reminder_id) is not None
+    ) is legacy_active_parent
+    reminder = build_reminder_read_data(
+        database_module.get_reminder_from_db(reminder_id)
+    )
+    assert reminder.awaiting_completion is False
+    assert reminder.last_handled_scheduled_for_utc == datetime(
+        2026, 7, 18, 9, 0, tzinfo=UTC
     )
 
-    assert bot.sent == [
-        {
-            "chat_id": 100,
-            "text": "Проверить релиз\n\n✅ Выполнено",
-        }
+    asyncio.run(process_due_completion_occurrences(restarted_bot))
+    assert restarted_bot.sent == [
+        {"chat_id": 100, "text": "Закрыть задачу\n\n✅ Выполнено"}
     ]
-    with database_module.get_connection() as connection:
-        occurrence = connection.execute(
-            "SELECT * FROM reminder_completion_occurrences"
-        ).fetchone()
-    assert occurrence["completion_claim_token"] is None
-    assert occurrence["completion_claimed_at_utc"] is None
-    assert occurrence["completion_message_id"] is None
-    assert occurrence["next_repeat_at_utc"] is None
-    assert occurrence["completed_by_user_id"] == 200
     assert (
-        occurrence["completion_last_error"] == "RuntimeError: temporary network failure"
+        read_completion_occurrence(occurrence_id)["completion_next_attempt_at_utc"]
+        == "2026-07-18T10:01:00+00:00"
     )
-    if previous_attempts == 8:
-        assert occurrence["status"] == "completing"
-        assert occurrence["completion_attempts"] == 9
-        assert (
-            occurrence["completion_next_attempt_at_utc"] == "2026-07-18T09:03:00+00:00"
+    asyncio.run(process_due_completion_occurrences(restarted_bot))
+    assert len(restarted_bot.sent) == 1
+    publication_clock.current = datetime(2026, 7, 18, 10, 1, tzinfo=UTC)
+    asyncio.run(process_due_completion_occurrences(restarted_bot))
+    assert len(restarted_bot.sent) == 2
+    assert read_completion_occurrence(occurrence_id)["status"] == "completed"
+    assert restarted_bot.edited_text == []
+    assert restarted_bot.edited_markup == []
+    assert restarted_bot.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "first_retry", "second_retry"),
+    [
+        (5, "2026-07-18T09:02:00+00:00", "2026-07-18T09:11:00+00:00"),
+        (600, "2026-07-18T09:11:00+00:00", "2026-07-18T10:01:00+00:00"),
+        (7200, "2026-07-18T11:01:00+00:00", None),
+    ],
+)
+def test_publication_retry_after_preserves_deadline_through_restart(
+    monkeypatch, tmp_path, publication_clock, retry_after, first_retry, second_retry
+) -> None:
+    _, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+
+    class RateLimitedBot(FakeBot):
+        async def send_message(self, **kwargs):
+            self.sent.append(kwargs)
+            raise TelegramRetryAfter(
+                method=SendMessage(chat_id=100, text=kwargs["text"]),
+                message="Too Many Requests",
+                retry_after=retry_after,
+            )
+
+    bot = RateLimitedBot()
+    assert (
+        asyncio.run(publish_completion_occurrence(bot, occurrence_id))
+        == "publication_rescheduled"
+    )
+    assert (
+        read_completion_occurrence(occurrence_id)["completion_next_attempt_at_utc"]
+        == first_retry
+    )
+
+    database_module.init_db()
+    restarted_bot = RateLimitedBot()
+    publication_clock.current = datetime.fromisoformat(first_retry) - timedelta(
+        seconds=1
+    )
+    asyncio.run(process_due_completion_occurrences(restarted_bot))
+    assert restarted_bot.sent == []
+    publication_clock.current = datetime.fromisoformat(first_retry)
+    asyncio.run(process_due_completion_occurrences(restarted_bot))
+    assert restarted_bot.sent == [
+        {"chat_id": 100, "text": "Закрыть задачу\n\n✅ Выполнено"}
+    ]
+    occurrence = read_completion_occurrence(occurrence_id)
+    assert occurrence["completion_next_attempt_at_utc"] == second_retry
+    assert occurrence["status"] == ("completing" if second_retry else "completed")
+    assert occurrence["completion_attempts"] == (2 if second_retry else 0)
+    assert occurrence["completion_last_error"] is None
+    assert occurrence["next_repeat_at_utc"] is None
+    assert restarted_bot.edited_text == []
+    assert restarted_bot.edited_markup == []
+    assert restarted_bot.deleted == []
+    if second_retry is None:
+        publication_clock.current = datetime(2026, 7, 19, 12, 0, tzinfo=UTC)
+        asyncio.run(process_due_completion_occurrences(restarted_bot))
+        assert len(restarted_bot.sent) == 1
+        assert occurrence["completion_delivery_status"] is None
+
+
+def test_successful_publication_retry_keeps_source_and_final_deletion_schedule(
+    monkeypatch, tmp_path, publication_clock
+) -> None:
+    reminder_id, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+
+    class FailingPublicationBot(FakeBot):
+        async def send_message(self, **kwargs):
+            raise RuntimeError("temporary network failure")
+
+    assert (
+        asyncio.run(
+            publish_completion_occurrence(FailingPublicationBot(), occurrence_id)
         )
-        assert bot.edited_text == []
+        == "publication_rescheduled"
+    )
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM reminder_message_deletion_queue"
+            ).fetchone()[0]
+            == 0
+        )
+
+    publication_clock.current = datetime(2026, 7, 18, 9, 2, tzinfo=UTC)
+    bot = FakeBot()
+    bot.sent_at = publication_clock.current
+    bot.next_message_id = 60
+    asyncio.run(process_due_completion_occurrences(bot))
+
+    assert bot.sent == [{"chat_id": 100, "text": "Закрыть задачу\n\n✅ Выполнено"}]
+    occurrence = read_completion_occurrence(occurrence_id)
+    assert occurrence["status"] == "completed"
+    assert occurrence["current_message_id"] == 60
+    assert occurrence["completion_delivery_status"] == "sent"
+    assert occurrence["completion_attempts"] == 0
+    assert occurrence["completion_last_error"] is None
+    assert occurrence["completion_next_attempt_at_utc"] is None
+    with database_module.get_connection() as connection:
+        queued = connection.execute(
+            "SELECT message_id, sent_at_utc, delete_at_utc "
+            "FROM reminder_message_deletion_queue ORDER BY message_id"
+        ).fetchall()
+        assert (
+            connection.execute(
+                "SELECT status FROM reminders WHERE id = ?", (reminder_id,)
+            ).fetchone()[0]
+            == "sent"
+        )
+    assert [tuple(row) for row in queued] == [
+        (50, "2026-07-18T09:00:00+00:00", "2026-07-18T09:02:00+00:00"),
+        (60, "2026-07-18T09:02:00+00:00", "2026-07-20T08:47:00+00:00"),
+    ]
+
+
+@pytest.mark.parametrize("retry_offsets", [(3, 10, 60), (60,)])
+def test_crashes_before_publication_checkpoint_consume_durable_attempt_budget(
+    monkeypatch, tmp_path, publication_clock, retry_offsets
+) -> None:
+    _, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+
+    class SimulatedProcessCrash(BaseException):
+        pass
+
+    def crash_before_checkpoint(**kwargs):
+        raise SimulatedProcessCrash()
+
+    monkeypatch.setattr(
+        completion_service_module,
+        "checkpoint_completion_message",
+        crash_before_checkpoint,
+    )
+    completed_at = publication_clock.current
+    attempted_bots = []
+    for offset in (0, *retry_offsets):
+        publication_clock.current = completed_at + timedelta(minutes=offset)
+        database_module.init_db()
+        bot = FakeBot()
+        bot.sent_at = publication_clock.current
+        with pytest.raises(SimulatedProcessCrash):
+            asyncio.run(publish_completion_occurrence(bot, occurrence_id))
+        attempted_bots.append(bot)
+        occurrence = read_completion_occurrence(occurrence_id)
+        assert occurrence["completion_attempts"] == len(attempted_bots)
+        assert occurrence["completion_message_id"] is None
+        assert occurrence["status"] == "completing"
+
+        if offset < 60:
+            # A fresh claim protects the current sender, even at the +1 slot.
+            publication_clock.current += timedelta(minutes=1)
+            waiting_bot = FakeBot()
+            asyncio.run(process_due_completion_occurrences(waiting_bot))
+            assert waiting_bot.sent == []
+        if offset in (3, 10):
+            # Expiring the claim alone does not open another publication slot.
+            next_offset = 10 if offset == 3 else 60
+            publication_clock.current = completed_at + timedelta(
+                minutes=next_offset, seconds=-1
+            )
+            database_module.init_db()
+            asyncio.run(process_due_completion_occurrences(waiting_bot))
+            assert waiting_bot.sent == []
+            assert read_completion_occurrence(occurrence_id)[
+                "completion_attempts"
+            ] == len(attempted_bots)
+
+    publication_clock.current = completed_at + timedelta(minutes=62)
+    database_module.init_db()
+    final_bot = FakeBot()
+    assert (
+        asyncio.run(publish_completion_occurrence(final_bot, occurrence_id))
+        == "completed"
+    )
+    assert sum(len(bot.sent) for bot in attempted_bots) == 1 + len(retry_offsets)
+    assert final_bot.sent == []
+    assert final_bot.edited_text == []
+    assert final_bot.edited_markup == []
+    assert final_bot.deleted == []
+    occurrence = read_completion_occurrence(occurrence_id)
+    assert occurrence["status"] == "completed"
+    assert occurrence["completion_attempts"] == 0
+    assert occurrence["completion_last_error"] is None
+    assert occurrence["completion_delivery_status"] is None
+
+
+def test_late_publication_checkpoint_finishes_before_next_retry_slot(
+    monkeypatch, tmp_path, publication_clock
+) -> None:
+    _, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+    completed_at = publication_clock.current
+    claimed_at = completed_at + timedelta(minutes=3)
+    claim = claim_completion_publication(
+        occurrence_id=occurrence_id,
+        claim_token="slow-publisher",
+        now=claimed_at,
+        stale_before=claimed_at - timedelta(minutes=2),
+    )
+    assert claim["outcome"] == "claimed"
+    publication_clock.current = completed_at + timedelta(minutes=5)
+    bot = FakeBot()
+    asyncio.run(process_due_completion_occurrences(bot))
+    assert bot.sent == []
+    assert (
+        read_completion_occurrence(occurrence_id)["completion_next_attempt_at_utc"]
+        == "2026-07-18T09:11:00+00:00"
+    )
+    assert (
+        checkpoint_completion_message(
+            occurrence_id=occurrence_id,
+            claim_token="slow-publisher",
+            message_id=60,
+            sent_at=claimed_at,
+        )
+        == "checkpointed"
+    )
+    asyncio.run(process_due_completion_occurrences(bot))
+    assert bot.sent == []
+    occurrence = read_completion_occurrence(occurrence_id)
+    assert occurrence["status"] == "completed"
+    assert occurrence["current_message_id"] == 60
+
+
+@pytest.mark.parametrize(
+    "stage", ["claim", "successful_finalization", "failed_finalization"]
+)
+@pytest.mark.parametrize(
+    "parent_change", ["deleted", "stale_revision", "other_type", "unconfirmed"]
+)
+def test_sent_once_publication_still_requires_confirmed_current_parent(
+    monkeypatch, tmp_path, publication_clock, stage, parent_change
+) -> None:
+    reminder_id, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+    if stage != "claim":
+        claim_completion_publication(
+            occurrence_id=occurrence_id,
+            claim_token="publication-1",
+            now=publication_clock.current,
+            stale_before=publication_clock.current - timedelta(minutes=2),
+        )
+        if stage == "successful_finalization":
+            checkpoint_completion_message(
+                occurrence_id=occurrence_id,
+                claim_token="publication-1",
+                message_id=60,
+                sent_at=publication_clock.current,
+            )
+    with database_module.get_connection() as connection:
+        if parent_change == "deleted":
+            connection.execute(
+                "UPDATE reminders SET status = 'deleted' WHERE id = ?", (reminder_id,)
+            )
+        elif parent_change == "stale_revision":
+            connection.execute(
+                "UPDATE reminders SET revision = revision + 1 WHERE id = ?",
+                (reminder_id,),
+            )
+        elif parent_change == "other_type":
+            connection.execute(
+                "UPDATE reminders SET schedule_type = 'every_days', interval_days = 1 WHERE id = ?",
+                (reminder_id,),
+            )
+        else:
+            connection.execute(
+                "UPDATE reminder_completion_occurrences SET completed_at_utc = NULL WHERE id = ?",
+                (occurrence_id,),
+            )
+    before = dict(read_completion_occurrence(occurrence_id))
+
+    if stage == "claim":
+        bot = FakeBot()
+        assert (
+            asyncio.run(publish_completion_occurrence(bot, occurrence_id)) == "inactive"
+        )
+        assert bot.sent == []
     else:
-        assert occurrence["status"] == "completed"
-        assert occurrence["completion_delivery_status"] == "fallback"
-        assert occurrence["completion_next_attempt_at_utc"] is None
-        assert bot.edited_text == [
-            {
-                "chat_id": 100,
-                "message_id": 50,
-                "text": "Проверить релиз\n\n✅ Выполнено",
-                "reply_markup": None,
-            }
-        ]
+        finalize = (
+            finalize_completion_publication
+            if stage == "successful_finalization"
+            else database_module.finalize_failed_completion_publication
+        )
+        assert not finalize(
+            occurrence_id=occurrence_id,
+            claim_token="publication-1",
+            now=publication_clock.current,
+        )
+    assert dict(read_completion_occurrence(occurrence_id)) == before
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM reminder_message_deletion_queue"
+            ).fetchone()[0]
+            == 0
+        )
+
+
+@pytest.mark.parametrize("previous_attempts", [4, 9])
+def test_old_publication_attempt_limit_finishes_without_another_send(
+    monkeypatch, tmp_path, publication_clock, previous_attempts
+) -> None:
+    _, occurrence_id = prepare_pending_publication(
+        monkeypatch, tmp_path, clock=publication_clock
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminder_completion_occurrences SET completion_attempts = ?, "
+            "completion_last_error = 'legacy delivery error' WHERE id = ?",
+            (previous_attempts, occurrence_id),
+        )
+    bot = FakeBot()
+    assert asyncio.run(publish_completion_occurrence(bot, occurrence_id)) == "completed"
+    occurrence = read_completion_occurrence(occurrence_id)
+    assert occurrence["status"] == "completed"
+    assert occurrence["completion_attempts"] == 0
+    assert occurrence["completion_last_error"] is None
+    assert occurrence["completion_delivery_status"] is None
+    assert occurrence["completion_next_attempt_at_utc"] is None
+    assert bot.sent == []
+    assert bot.edited_text == []
+    assert bot.edited_markup == []
+    assert bot.deleted == []
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM reminder_message_deletion_queue"
+            ).fetchone()[0]
+            == 0
+        )
 
 
 def test_parallel_completion_publishers_create_one_final_message(

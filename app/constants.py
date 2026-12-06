@@ -61,6 +61,12 @@ COMPLETION_REPEAT_INTERVAL_OPTIONS = (
 VALID_COMPLETION_REPEAT_INTERVALS = {
     value for value, _label in COMPLETION_REPEAT_INTERVAL_OPTIONS
 }
+COMPLETION_PUBLICATION_RETRY_OFFSETS = (
+    timedelta(minutes=1),
+    timedelta(minutes=10),
+    timedelta(hours=1),
+)
+COMPLETION_PUBLICATION_MAX_ATTEMPTS = 1 + len(COMPLETION_PUBLICATION_RETRY_OFFSETS)
 TELEGRAM_MESSAGE_MAX_LENGTH = 4096
 COMPLETION_REMINDER_TEXT_MAX_LENGTH = 3900
 REMINDER_TEXT_MAX_LENGTH = 3900
@@ -128,7 +134,6 @@ REMINDER_COLUMNS = """
           AND completion_occurrence.reminder_revision = reminders.revision
           AND (
               completion_occurrence.status = 'active'
-              OR completion_occurrence.status = 'completing'
               OR (
                   completion_occurrence.status = 'pending'
                   AND completion_occurrence.current_message_id IS NOT NULL

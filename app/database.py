@@ -6,6 +6,8 @@ from typing import Any
 
 from app.config import DB_PATH
 from app.constants import (
+    COMPLETION_PUBLICATION_MAX_ATTEMPTS,
+    COMPLETION_PUBLICATION_RETRY_OFFSETS,
     MAX_ACTIVE_REMINDERS_PER_CHAT,
     MESSAGE_DELETION_DELAY,
     REMINDER_COLUMNS,
@@ -1814,7 +1816,7 @@ def activate_claimed_completion_occurrence(
         ).fetchone()
         if occurrence is None:
             return {"outcome": "missing"}
-        if occurrence["status"] == "completed":
+        if occurrence["status"] in {"completing", "completed"}:
             same_message = occurrence["current_message_id"] == message_id
             return {"outcome": "completed_same" if same_message else "completed_other"}
         if occurrence["status"] == "active":
@@ -2068,6 +2070,7 @@ def complete_completion_occurrence(
                 connection,
                 reminder_id=int(occurrence["reminder_id"]),
                 scheduled_for_utc=str(occurrence["scheduled_for_utc"]),
+                mark_once_sent=reminder["schedule_type"] == "once",
             )
             return {
                 "outcome": "completing",
@@ -2111,6 +2114,34 @@ def complete_completion_occurrence(
         }
 
 
+def _can_publish_completion_occurrence(
+    reminder: sqlite3.Row | None,
+    occurrence: sqlite3.Row,
+) -> bool:
+    return (
+        reminder is not None
+        and int(reminder["revision"]) == int(occurrence["reminder_revision"])
+        and (
+            reminder["status"] == "active"
+            or (
+                reminder["status"] == "sent"
+                and reminder["schedule_type"] == "once"
+                and occurrence["completed_at_utc"] is not None
+            )
+        )
+    )
+
+
+def next_completion_publication_retry_at(
+    completed_at: datetime, after: datetime
+) -> datetime | None:
+    for offset in COMPLETION_PUBLICATION_RETRY_OFFSETS:
+        retry_at = completed_at + offset
+        if retry_at > after:
+            return retry_at
+    return None
+
+
 def claim_completion_publication(
     *,
     occurrence_id: int,
@@ -2139,38 +2170,56 @@ def claim_completion_publication(
 
         reminder = connection.execute(
             """
-            SELECT status, revision
+            SELECT status, schedule_type, revision
             FROM reminders
             WHERE id = ?
             """,
             (occurrence["reminder_id"],),
         ).fetchone()
-        if (
-            reminder is None
-            or reminder["status"] != "active"
-            or int(reminder["revision"]) != int(occurrence["reminder_revision"])
-        ):
+        if not _can_publish_completion_occurrence(reminder, occurrence):
             return {"outcome": "inactive", "occurrence": occurrence}
 
-        retry_at = occurrence["completion_next_attempt_at_utc"]
-        if retry_at is not None and str(retry_at) > now_utc:
-            return {"outcome": "retry_scheduled", "occurrence": occurrence}
-        claim_is_fresh = bool(
-            occurrence["completion_claim_token"]
-            and occurrence["completion_claimed_at_utc"]
-            and str(occurrence["completion_claimed_at_utc"]) > stale_before_utc
-        )
-        if claim_is_fresh and occurrence["completion_message_id"] is None:
-            return {"outcome": "publication_in_progress", "occurrence": occurrence}
+        can_send = False
+        if occurrence["completion_message_id"] is None:
+            claimed_at = occurrence["completion_claimed_at_utc"]
+            retry_at = occurrence["completion_next_attempt_at_utc"]
+            has_claim = bool(occurrence["completion_claim_token"] and claimed_at)
+            if has_claim and str(claimed_at) > stale_before_utc:
+                return {"outcome": "publication_in_progress", "occurrence": occurrence}
+            if retry_at is not None and str(retry_at) > now_utc:
+                return {"outcome": "retry_scheduled", "occurrence": occurrence}
+            can_send = (
+                occurrence["completion_attempts"] < COMPLETION_PUBLICATION_MAX_ATTEMPTS
+            )
+            if can_send and has_claim and retry_at is None:
+                # An interrupted claim already consumed the publication slot it ran in.
+                # The saved claim time also covers queues created before this rule.
+                next_slot = next_completion_publication_retry_at(
+                    datetime.fromisoformat(occurrence["completed_at_utc"]),
+                    datetime.fromisoformat(claimed_at),
+                )
+                if next_slot is None:
+                    can_send = False
+                elif next_slot > now:
+                    connection.execute(
+                        """
+                        UPDATE reminder_completion_occurrences
+                        SET completion_next_attempt_at_utc = ?, updated_at_utc = ?
+                        WHERE id = ?
+                        """,
+                        (format_utc_datetime(next_slot), now_utc, occurrence_id),
+                    )
+                    return {"outcome": "retry_scheduled"}
 
         cursor = connection.execute(
             """
             UPDATE reminder_completion_occurrences
             SET completion_claim_token = ?, completion_claimed_at_utc = ?,
+                completion_attempts = completion_attempts + ?,
                 completion_next_attempt_at_utc = NULL, updated_at_utc = ?
             WHERE id = ? AND status = 'completing'
             """,
-            (claim_token, now_utc, now_utc, occurrence_id),
+            (claim_token, now_utc, int(can_send), now_utc, occurrence_id),
         )
         if cursor.rowcount != 1:
             return {"outcome": "inactive", "occurrence": occurrence}
@@ -2182,7 +2231,11 @@ def claim_completion_publication(
             """,
             (occurrence_id,),
         ).fetchone()
-        return {"outcome": "claimed", "occurrence": claimed}
+        return {
+            "outcome": "claimed",
+            "occurrence": claimed,
+            "can_send": can_send,
+        }
 
 
 def checkpoint_completion_message(
@@ -2232,7 +2285,6 @@ def reschedule_completion_publication(
     occurrence_id: int,
     claim_token: str,
     next_attempt_at: datetime,
-    last_error: str,
 ) -> bool:
     with get_connection() as connection:
         cursor = connection.execute(
@@ -2241,14 +2293,12 @@ def reschedule_completion_publication(
             SET completion_claim_token = NULL,
                 completion_claimed_at_utc = NULL,
                 completion_next_attempt_at_utc = ?,
-                completion_attempts = completion_attempts + 1,
-                completion_last_error = ?, updated_at_utc = ?
+                completion_last_error = NULL, updated_at_utc = ?
             WHERE id = ? AND status = 'completing'
               AND completion_claim_token = ?
             """,
             (
                 format_utc_datetime(next_attempt_at),
-                last_error[:1000],
                 format_utc_datetime(datetime.now(UTC)),
                 occurrence_id,
                 claim_token,
@@ -2262,17 +2312,13 @@ def _enqueue_occurrence_source_messages(
     occurrence: sqlite3.Row,
     *,
     now: datetime,
-    keep_current_until_safe_delay: bool,
 ) -> None:
     messages: dict[int, tuple[datetime, datetime]] = {}
     current_message_id = occurrence["current_message_id"]
     current_sent_at = occurrence["current_message_sent_at_utc"]
     if current_message_id is not None and current_sent_at is not None:
         sent_at = datetime.fromisoformat(str(current_sent_at))
-        delete_at = (
-            sent_at + MESSAGE_DELETION_DELAY if keep_current_until_safe_delay else now
-        )
-        messages[int(current_message_id)] = (sent_at, delete_at)
+        messages[int(current_message_id)] = (sent_at, now)
 
     callback_message_id = occurrence["completion_callback_message_id"]
     callback_sent_at = occurrence["completion_callback_message_sent_at_utc"]
@@ -2326,18 +2372,13 @@ def finalize_completion_publication(
             """,
             (occurrence["reminder_id"],),
         ).fetchone()
-        if (
-            reminder is None
-            or reminder["status"] != "active"
-            or int(reminder["revision"]) != int(occurrence["reminder_revision"])
-        ):
+        if not _can_publish_completion_occurrence(reminder, occurrence):
             return False
 
         _enqueue_occurrence_source_messages(
             connection,
             occurrence,
             now=now,
-            keep_current_until_safe_delay=False,
         )
         final_sent_at = datetime.fromisoformat(
             str(occurrence["completion_message_sent_at_utc"])
@@ -2360,6 +2401,7 @@ def finalize_completion_publication(
                 completion_claim_token = NULL,
                 completion_claimed_at_utc = NULL,
                 completion_next_attempt_at_utc = NULL,
+                completion_attempts = 0,
                 completion_last_error = NULL,
                 next_repeat_at_utc = NULL,
                 delivery_claim_token = NULL,
@@ -2386,8 +2428,6 @@ def finalize_failed_completion_publication(
     occurrence_id: int,
     claim_token: str,
     now: datetime,
-    last_error: str,
-    fallback_succeeded: bool,
 ) -> bool:
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -2412,28 +2452,19 @@ def finalize_failed_completion_publication(
             """,
             (occurrence["reminder_id"],),
         ).fetchone()
-        if (
-            reminder is None
-            or reminder["status"] != "active"
-            or int(reminder["revision"]) != int(occurrence["reminder_revision"])
-        ):
+        if not _can_publish_completion_occurrence(reminder, occurrence):
             return False
 
-        _enqueue_occurrence_source_messages(
-            connection,
-            occurrence,
-            now=now,
-            keep_current_until_safe_delay=fallback_succeeded,
-        )
         cursor = connection.execute(
             """
             UPDATE reminder_completion_occurrences
             SET status = 'completed',
-                completion_delivery_status = ?,
+                completion_delivery_status = NULL,
                 completion_claim_token = NULL,
                 completion_claimed_at_utc = NULL,
                 completion_next_attempt_at_utc = NULL,
-                completion_last_error = ?,
+                completion_attempts = 0,
+                completion_last_error = NULL,
                 next_repeat_at_utc = NULL,
                 delivery_claim_token = NULL,
                 delivery_claimed_at_utc = NULL,
@@ -2442,8 +2473,6 @@ def finalize_failed_completion_publication(
               AND completion_claim_token = ?
             """,
             (
-                "fallback" if fallback_succeeded else "failed",
-                last_error[:1000],
                 format_utc_datetime(now),
                 occurrence_id,
                 claim_token,

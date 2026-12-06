@@ -15,7 +15,11 @@ from aiogram.exceptions import (
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.constants import COMPLETION_MESSAGE_SUFFIX, TELEGRAM_MESSAGE_MAX_LENGTH
+from app.constants import (
+    COMPLETION_MESSAGE_SUFFIX,
+    COMPLETION_PUBLICATION_MAX_ATTEMPTS,
+    TELEGRAM_MESSAGE_MAX_LENGTH,
+)
 from app.database import (
     activate_claimed_completion_occurrence,
     checkpoint_completion_message,
@@ -28,6 +32,7 @@ from app.database import (
     get_due_completion_occurrences,
     get_repeatable_completion_occurrence,
     get_reminder_from_db,
+    next_completion_publication_retry_at,
     replace_active_completion_message,
     reschedule_completion_publication,
     reschedule_completion_occurrence_after_error,
@@ -41,7 +46,6 @@ COMPLETION_CALLBACK_PREFIX = "completion_done:"
 COMPLETION_DELIVERY_CLAIM_TIMEOUT = timedelta(minutes=2)
 COMPLETION_WORKER_BATCH_SIZE = 100
 COMPLETION_RETRY_DELAY = timedelta(minutes=1)
-COMPLETION_PUBLICATION_MAX_ATTEMPTS = 10
 
 
 def build_completion_callback_data(occurrence_id: int) -> str:
@@ -425,62 +429,16 @@ async def repeat_active_occurrence(bot: Bot, occurrence) -> None:
 
 
 async def finalize_terminal_completion_error(
-    bot: Bot,
     *,
     occurrence,
     claim_token: str,
-    error: Exception,
 ) -> None:
     occurrence_id = int(occurrence["id"])
-    chat_id = int(occurrence["chat_id"])
-    current_message_id = (
-        int(occurrence["current_message_id"])
-        if occurrence["current_message_id"] is not None
-        else None
-    )
-    completed_text = f"{occurrence['rendered_text']}{COMPLETION_MESSAGE_SUFFIX}"
-    fallback_succeeded = False
-    if (
-        current_message_id is not None
-        and len(completed_text) <= TELEGRAM_MESSAGE_MAX_LENGTH
-    ):
-        try:
-            await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=current_message_id,
-                text=completed_text,
-                reply_markup=None,
-            )
-            fallback_succeeded = True
-        except Exception:
-            LOGGER.warning(
-                "Completion fallback edit failed: occurrence_id=%s message_id=%s",
-                occurrence_id,
-                current_message_id,
-                exc_info=True,
-            )
-    if not fallback_succeeded and current_message_id is not None:
-        try:
-            await remove_message_keyboard_best_effort(
-                bot,
-                chat_id=chat_id,
-                message_id=current_message_id,
-            )
-        except Exception:
-            LOGGER.warning(
-                "Completion fallback keyboard removal failed: occurrence_id=%s message_id=%s",
-                occurrence_id,
-                current_message_id,
-                exc_info=True,
-            )
-
     finalized = await asyncio.to_thread(
         finalize_failed_completion_publication,
         occurrence_id=occurrence_id,
         claim_token=claim_token,
         now=datetime.now(timezone.utc),
-        last_error=f"{type(error).__name__}: {error}",
-        fallback_succeeded=fallback_succeeded,
     )
     if not finalized:
         LOGGER.info(
@@ -507,40 +465,36 @@ async def publish_completion_occurrence(bot: Bot, occurrence_id: int) -> str:
     message_id = occurrence["completion_message_id"]
     if message_id is None:
         completed_text = f"{occurrence['rendered_text']}{COMPLETION_MESSAGE_SUFFIX}"
-        if len(completed_text) > TELEGRAM_MESSAGE_MAX_LENGTH:
+        if not claim["can_send"] or len(completed_text) > TELEGRAM_MESSAGE_MAX_LENGTH:
             await finalize_terminal_completion_error(
-                bot,
                 occurrence=occurrence,
                 claim_token=claim_token,
-                error=ValueError("Completed reminder exceeds Telegram limit."),
             )
-            return "completed_with_delivery_failure"
+            return "completed"
         try:
             message = await bot.send_message(
                 chat_id=int(occurrence["chat_id"]),
                 text=completed_text,
             )
         except Exception as error:
-            attempts = int(occurrence["completion_attempts"] or 0) + 1
-            if is_terminal_send_error(error) or (
-                attempts >= COMPLETION_PUBLICATION_MAX_ATTEMPTS
-                and not isinstance(error, TelegramRetryAfter)
-            ):
+            attempts = int(occurrence["completion_attempts"] or 0)
+            failed_at = datetime.now(timezone.utc)
+            completed_at = parse_utc_datetime(occurrence["completed_at_utc"])
+            retry_at = next_completion_publication_retry_at(completed_at, failed_at)
+            if attempts >= COMPLETION_PUBLICATION_MAX_ATTEMPTS or retry_at is None:
                 await finalize_terminal_completion_error(
-                    bot,
                     occurrence=occurrence,
                     claim_token=claim_token,
-                    error=error,
                 )
-                return "completed_with_delivery_failure"
+                return "completed"
 
-            retry_at = datetime.now(timezone.utc) + get_retry_delay(error)
+            if isinstance(error, TelegramRetryAfter):
+                retry_at = max(retry_at, failed_at + get_retry_delay(error))
             await asyncio.to_thread(
                 reschedule_completion_publication,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
                 next_attempt_at=retry_at,
-                last_error=f"{type(error).__name__}: {error}",
             )
             return "publication_rescheduled"
 
@@ -694,10 +648,15 @@ async def claim_completion_callback(
         response_text = "Выполнено."
         action = "edit"
     elif outcome == "already_completing":
-        response_text = "Выполнение уже обрабатывается."
+        response_text = "Уже отмечено выполненным."
     elif outcome == "already_completed":
         response_text = "Уже отмечено выполненным."
-        action = "remove_keyboard"
+        occurrence = result["occurrence"]
+        if (
+            occurrence["completion_callback_message_id"] is None
+            or occurrence["completion_message_id"] is not None
+        ):
+            action = "remove_keyboard"
     elif outcome in {"inactive", "reminder_inactive", "obsolete"}:
         response_text = "Это срабатывание уже неактуально."
         action = "remove_keyboard"

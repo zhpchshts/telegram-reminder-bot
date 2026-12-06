@@ -235,6 +235,7 @@ def test_preview_tma_reminder_returns_normalized_preview() -> None:
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
         period="каждые 3 дн.",
+        next_run_at=datetime.fromisoformat("2099-06-10T12:12:00+05:00"),
     )
 
 

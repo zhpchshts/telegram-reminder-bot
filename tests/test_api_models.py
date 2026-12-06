@@ -78,6 +78,61 @@ def test_normalize_start_at_adds_timezone_to_naive_datetime() -> None:
     assert result.isoformat() == "2099-06-10T12:12:00+05:00"
 
 
+@pytest.mark.parametrize("response_kind", ["created", "stored"])
+def test_reminder_response_explains_gap_without_changing_calendar_anchor(
+    response_kind,
+) -> None:
+    fields = {
+        "reminder_text": "Проверить часы",
+        "schedule_type": "every_days",
+        "start_at": datetime.fromisoformat("2026-03-29T02:30:00+01:00"),
+        "timezone_name": "Europe/Berlin",
+        "interval_days": 1,
+    }
+    next_run = datetime.fromisoformat("2026-03-29T03:00:00+02:00")
+    if response_kind == "created":
+        result = build_created_reminder_response(
+            reminder_id=42,
+            chat_id=100,
+            data=ReminderCreateData(**fields),
+            next_run_at=next_run,
+        )
+    else:
+        result = build_reminder_response(
+            ReminderReadData(
+                id=42,
+                chat_id=100,
+                delivery_tracking_started_at_utc=TEST_DELIVERY_TRACKING_STARTED_AT,
+                **fields,
+            ),
+            next_run_at=next_run,
+        )
+    assert result.start_at.isoformat() == "2026-03-29T02:30:00+01:00"
+    assert result.next_run_at.isoformat() == "2026-03-29T03:00:00+02:00"
+    assert result.next_run_notice == (
+        "Из-за перевода часов 29.03.2026 время 02:30 пропускается. "
+        "Напоминание запланировано на 03:00 (Europe/Berlin)."
+    )
+
+
+@pytest.mark.parametrize("schedule_type", ["once", "every_days"])
+def test_preview_notice_explains_gap_across_midnight(schedule_type) -> None:
+    data = ReminderCreateData(
+        reminder_text="Проверить часы",
+        schedule_type=schedule_type,
+        start_at=datetime.fromisoformat("2027-03-27T23:30:00-02:00"),
+        timezone_name="America/Nuuk",
+        interval_days=1 if schedule_type == "every_days" else None,
+    )
+    result = build_reminder_preview_response(
+        data, next_run_at=datetime.fromisoformat("2027-03-28T00:00:00-01:00")
+    )
+    assert result.next_run_notice == (
+        "Из-за перевода часов 27.03.2027 время 23:30 пропускается. "
+        "Напоминание запланировано на 28.03.2027 в 00:00 (America/Nuuk)."
+    )
+
+
 def test_normalize_start_at_converts_aware_datetime_to_timezone() -> None:
     result = normalize_start_at(
         datetime(2099, 6, 10, 7, 12, tzinfo=UTC),

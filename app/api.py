@@ -314,10 +314,15 @@ def build_repeating_reminder_update_request(
         request.start_at,
         request.timezone_name,
     )
-    current_start_at = normalize_start_at(
-        current_reminder.start_at,
-        request.timezone_name,
-    )
+    if request.timezone_name == current_reminder.timezone_name:
+        current_start_at = current_reminder.start_at.replace(
+            tzinfo=ZoneInfo(request.timezone_name)
+        )
+    else:
+        current_start_at = normalize_start_at(
+            current_reminder.start_at,
+            request.timezone_name,
+        )
 
     schedule_start_at = datetime.combine(
         current_start_at.date(),
@@ -462,7 +467,10 @@ def preview_tma_reminder(
 ) -> ReminderPreviewResponse:
     if request.reminder_id is None:
         data = build_validated_reminder_create_data(request)
-        return build_reminder_preview_response(data)
+        return build_reminder_preview_response(
+            data,
+            next_run_at=get_next_run_at_for_reminder_data(data),
+        )
 
     current_reminder = get_active_reminder_for_chat(
         reminder_id=request.reminder_id,

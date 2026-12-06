@@ -1061,7 +1061,7 @@ function showPreview(preview) {
   const isRecurringEdit = isRepeatingEdit();
   const notificationAt = isRecurringEdit
     ? preview.next_run_at
-    : preview.start_at;
+    : preview.next_run_at || preview.start_at;
   const notificationLabel = isRecurringEdit
     ? "Следующее уведомление"
     : "Первое срабатывание";
@@ -1081,6 +1081,9 @@ function showPreview(preview) {
         completionInterval?.label || `${preview.repeat_interval_minutes} мин.`,
       )}</span>`
     : "";
+  const scheduleNotice = preview.next_run_notice
+    ? `<span class="preview-next">${escapeHtml(preview.next_run_notice)}</span>`
+    : "";
 
   elements.preview.innerHTML = `
     <div class="preview-label">Предпросмотр</div>
@@ -1098,6 +1101,7 @@ function showPreview(preview) {
           timezoneName,
         ),
       )}</span>
+      ${scheduleNotice}
     </div>
   `;
 
@@ -1786,6 +1790,11 @@ function createReminderCard(reminder) {
   }
 
   contentButton.append(title, nextRun, period);
+  if (reminder.next_run_notice) {
+    contentButton.append(
+      createTextElement("span", "reminder-next-run", reminder.next_run_notice),
+    );
+  }
   if (specialStates.childElementCount) {
     contentButton.append(specialStates);
   }
@@ -2205,10 +2214,8 @@ function startEdit(reminder) {
 
   elements.scheduleType.value = reminder.schedule_type;
   setStartAtValue(
-    toDateTimeLocalValue(
-      reminder.start_at,
-      reminder.timezone_name || state.context?.timezone_name,
-    ),
+    // start_at keeps the chosen local schedule, including a skipped DST time.
+    reminder.start_at.slice(0, 16),
   );
   elements.timezoneName.value = reminder.timezone_name;
   elements.intervalDays.value = reminder.interval_days || "";

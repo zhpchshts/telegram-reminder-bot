@@ -14,6 +14,7 @@ from app import api as api_module
 from app import api_auth as api_auth_module
 from app import database as database_module
 from app import reminder_service as reminder_service_module
+from app import scheduler as scheduler_module
 from app.api import app
 from app.api_auth import TMA_INIT_DATA_HEADER
 from app.constants import REMINDER_KIND_TEXT
@@ -556,6 +557,7 @@ def test_tma_reminder_preview_endpoint_accepts_valid_tma_init_data(
         "repeat_interval_minutes": None,
         "schedule_type": "every_days",
         "start_at": "2099-06-10T12:12:00+05:00",
+        "next_run_at": "2099-06-10T12:12:00+05:00",
         "timezone_name": "Asia/Yekaterinburg",
         "is_repeating": True,
         "period": "каждые 3 дн.",
@@ -964,6 +966,95 @@ def test_create_tma_reminder_validates_idempotency_key_format(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("schedule_type", ["once", "every_days"])
+@pytest.mark.parametrize(
+    ("now_text", "start_text", "expected_next", "expected_notice"),
+    [
+        (
+            "2026-03-28T12:00:00+00:00",
+            "2026-03-29T02:30:00",
+            "2026-03-29T03:00:00+02:00",
+            "Из-за перевода часов 29.03.2026 время 02:30 пропускается. "
+            "Напоминание запланировано на 03:00 (Europe/Berlin).",
+        ),
+        (
+            "2026-10-24T12:00:00+00:00",
+            "2026-10-25T02:30:00",
+            "2026-10-25T02:30:00+02:00",
+            None,
+        ),
+    ],
+)
+def test_preview_resolves_clock_changes_without_losing_selected_time(
+    authenticated_client,
+    monkeypatch,
+    schedule_type,
+    now_text,
+    start_text,
+    expected_next,
+    expected_notice,
+) -> None:
+    now = datetime.fromisoformat(now_text)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(reminder_service_module, "datetime", Clock)
+    monkeypatch.setattr(scheduler_module, "datetime", Clock)
+    payload = {
+        "reminder_text": "Сохранить выбранное время",
+        "schedule_type": schedule_type,
+        "start_at": start_text,
+        "timezone_name": "Europe/Berlin",
+    }
+    if schedule_type == "every_days":
+        payload["interval_days"] = 1
+    response = authenticated_client.post(
+        "/api/tma/reminder-preview",
+        headers={TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)},
+        json=payload,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["start_at"][:19] == start_text
+    assert response.json()["next_run_at"] == expected_next
+    assert response.json().get("next_run_notice") == expected_notice
+
+
+def test_edit_preview_preserves_calendar_phase_when_anchor_date_was_skipped(
+    authenticated_client,
+) -> None:
+    database_module.init_db()
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Исходное расписание",
+        schedule_type="every_days",
+        interval_days=2,
+        start_at=datetime.fromisoformat("2011-12-30T23:30:00-10:00"),
+        timezone="Pacific/Apia",
+    )
+    before = dict(database_module.get_active_reminder_from_db(reminder_id))
+    response = authenticated_client.post(
+        "/api/tma/reminder-preview",
+        headers={TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)},
+        json={
+            "reminder_id": reminder_id,
+            "expected_revision": 1,
+            "reminder_text": "Изменён только текст",
+            "schedule_type": "every_days",
+            "interval_days": 2,
+            "start_at": "2011-12-30T23:30:00",
+            "timezone_name": "Pacific/Apia",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["start_at"] == "2011-12-30T23:30:00-10:00"
+    assert dict(database_module.get_active_reminder_from_db(reminder_id)) == before
 
 
 def test_preview_rejects_first_fold_occurrence_when_it_has_already_passed(

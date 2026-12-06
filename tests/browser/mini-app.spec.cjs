@@ -597,6 +597,54 @@ test.describe('reminder timezone is independent of browser and chat timezone', (
   }
 });
 
+test('new reminder preview explains a skipped local time and shows the actual first delivery', async ({ page, fixture }) => {
+  await page.clock.install({ time: new Date('2026-03-28T12:00:00Z') });
+  fixture.store.reset({ timezone: 'Europe/Berlin' });
+  await openApp(page, fixture);
+  await createDraft(page, 'Проверить часы');
+  await page.locator('#start-date').fill('2026-03-29');
+  await page.locator('#start-time').fill('02:30');
+  const notice = 'Из-за перевода часов 29.03.2026 время 02:30 пропускается. Напоминание запланировано на 03:00 (Europe/Berlin).';
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { rawBody: JSON.stringify({
+    reminder_text: 'Проверить часы', schedule_type: 'once', timezone_name: 'Europe/Berlin',
+    start_at: '2026-03-29T02:30:00+01:00', next_run_at: '2026-03-29T03:00:00+02:00',
+    next_run_notice: notice, is_repeating: false,
+  }) });
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview')).toContainText(notice);
+  await expect(page.locator('#preview .preview-next').filter({ hasText: 'Первое срабатывание' })).toContainText('03:00');
+  await expect(page.locator('#start-time')).toHaveValue('02:30');
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body).toMatchObject({
+    start_at: '2026-03-29T02:30', timezone_name: 'Europe/Berlin',
+  });
+});
+
+test('editing a reminder anchored in a skipped hour preserves the selected local schedule', async ({ page, fixture }) => {
+  await page.clock.install({ time: new Date('2026-03-28T12:00:00Z') });
+  const notice = 'Из-за перевода часов 29.03.2026 время 02:30 пропускается. Напоминание запланировано на 03:00 (Europe/Berlin).';
+  const original = reminder({ schedule_type: 'every_days', interval_days: 2, is_repeating: true,
+    timezone_name: 'Europe/Berlin', start_at: '2026-03-29T02:30:00+01:00',
+    next_run_at: '2026-03-29T03:00:00+02:00', next_run_notice: notice });
+  fixture.store.reset({ reminders: [original], timezone: 'UTC' });
+  await openApp(page, fixture);
+  await expect(content(page)).toContainText(notice);
+  await content(page).click();
+  await expect(page.locator('#start-time')).toHaveValue('02:30');
+  await page.locator('#reminder-text').fill('Изменён только текст');
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', { rawBody: JSON.stringify({
+    ...original, reminder_text: 'Изменён только текст', revision: 2,
+  }) });
+  await page.locator('#save-button').click();
+  await expect(content(page)).toContainText('Изменён только текст');
+  await expect(content(page)).toContainText(notice);
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body).toMatchObject({
+    start_at: '2026-03-29T02:30', timezone_name: 'Europe/Berlin', interval_days: 2,
+    expected_revision: 1,
+  });
+  await content(page).click();
+  await expect(page.locator('#start-time')).toHaveValue('02:30');
+});
+
 test('auto-delete switch belongs to the form and is available for text and weather', async ({ page, fixture }) => {
   await openApp(page, fixture);
   await createDraft(page);

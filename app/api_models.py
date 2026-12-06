@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,10 @@ from app.constants import (
 )
 from app.formatting import format_period_line
 from app.reminder_models import ReminderCreateData, ReminderReadData
-from app.schedule_calculations import get_schedule_start_at_on_or_after
+from app.schedule_calculations import (
+    get_schedule_start_at_on_or_after,
+    resolve_local_datetime,
+)
 
 
 class ReminderResponse(BaseModel):
@@ -34,6 +37,7 @@ class ReminderResponse(BaseModel):
     schedule_type: str
     start_at: datetime
     next_run_at: datetime | None = None
+    next_run_notice: str | None = None
     timezone_name: str
     is_repeating: bool
     period: str
@@ -116,6 +120,7 @@ class ReminderPreviewResponse(BaseModel):
     is_repeating: bool
     period: str | None = None
     next_run_at: datetime | None = None
+    next_run_notice: str | None = None
 
 
 class ChatTimezoneResponse(BaseModel):
@@ -189,6 +194,46 @@ def normalize_start_at(
     return start_at.astimezone(timezone)
 
 
+def build_next_run_notice(
+    *,
+    schedule_type: str,
+    start_at: datetime,
+    timezone_name: str,
+    next_run_at: datetime,
+) -> str | None:
+    zone = ZoneInfo(timezone_name)
+    local_next = next_run_at.astimezone(zone)
+    selected_time = start_at.time().replace(tzinfo=None)
+    if schedule_type != "once" and selected_time == local_next.time():
+        return None
+    dates = (
+        [start_at.date()]
+        if schedule_type == "once"
+        else [
+            local_next.date() - timedelta(days=offset)
+            for offset in range(3)
+            if local_next.date().toordinal() > offset
+        ]
+    )
+    for date in dates:
+        requested = datetime.combine(date, selected_time, tzinfo=zone)
+        resolved = resolve_local_datetime(requested)
+        if (
+            requested.replace(tzinfo=None) == resolved.replace(tzinfo=None)
+            or resolved.timestamp() != next_run_at.timestamp()
+        ):
+            continue
+        delivery_time = resolved.strftime(
+            "%d.%m.%Y в %H:%M" if resolved.date() != date else "%H:%M"
+        )
+        return (
+            f"Из-за перевода часов {requested:%d.%m.%Y} время {requested:%H:%M} "
+            f"пропускается. Напоминание запланировано на {delivery_time} "
+            f"({timezone_name})."
+        )
+    return None
+
+
 def build_reminder_response(
     reminder: ReminderReadData,
     *,
@@ -228,6 +273,14 @@ def build_reminder_response(
 
     if next_run_at is not None:
         response_data["next_run_at"] = next_run_at
+        notice = build_next_run_notice(
+            schedule_type=reminder.schedule_type,
+            start_at=reminder.start_at,
+            timezone_name=reminder.timezone_name,
+            next_run_at=next_run_at,
+        )
+        if notice is not None:
+            response_data["next_run_notice"] = notice
 
     return ReminderResponse(**response_data)
 
@@ -322,6 +375,14 @@ def build_reminder_preview_response(
 
     if next_run_at is not None:
         response_data["next_run_at"] = next_run_at
+        notice = build_next_run_notice(
+            schedule_type=data.schedule_type,
+            start_at=data.start_at,
+            timezone_name=data.timezone_name,
+            next_run_at=next_run_at,
+        )
+        if notice is not None:
+            response_data["next_run_notice"] = notice
 
     return ReminderPreviewResponse(**response_data)
 
@@ -365,6 +426,14 @@ def build_created_reminder_response(
 
     if next_run_at is not None:
         response_data["next_run_at"] = next_run_at
+        notice = build_next_run_notice(
+            schedule_type=data.schedule_type,
+            start_at=data.start_at,
+            timezone_name=data.timezone_name,
+            next_run_at=next_run_at,
+        )
+        if notice is not None:
+            response_data["next_run_notice"] = notice
 
     return ReminderResponse(**response_data)
 

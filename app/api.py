@@ -329,15 +329,14 @@ def build_repeating_reminder_update_request(
         request.timezone_name,
     )
 
+    schedule_start_at = datetime.combine(
+        current_start_at.date(),
+        requested_start_at.timetz(),
+    )
     if current_reminder.schedule_type == "yearly_date":
         schedule_start_at = get_yearly_datetime_on_or_after(
             selected_start_at=requested_start_at,
-            lower_bound=current_start_at,
-        )
-    else:
-        schedule_start_at = datetime.combine(
-            current_start_at.date(),
-            requested_start_at.timetz(),
+            lower_bound=schedule_start_at,
         )
 
     return ReminderCreateRequest(

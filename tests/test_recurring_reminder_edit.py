@@ -1,9 +1,13 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+from apscheduler.schedulers import base as scheduler_base
+from apscheduler.schedulers.background import BackgroundScheduler
 
 from app import api as api_module
+from app import database as database_module
+from app import scheduler as scheduler_module
 from app.api import (
     build_validated_reminder_update_data,
     preview_tma_reminder,
@@ -11,6 +15,7 @@ from app.api import (
 from app.api_models import (
     ReminderCreateRequest,
     ReminderPreviewRequest,
+    ReminderUpdateRequest,
 )
 from app.reminder_models import ReminderReadData
 
@@ -138,6 +143,179 @@ def test_repeating_yearly_edit_uses_selected_month_and_day_without_reference_yea
     )
 
     assert data.start_at == datetime(2024, 2, 29, 9, 30, tzinfo=TIMEZONE)
+
+
+@pytest.fixture
+def edit_now(monkeypatch):
+    now = datetime(2026, 12, 6, 7, tzinfo=UTC)  # 12:00 in Yekaterinburg
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    for module in (api_module, scheduler_module, scheduler_base, database_module):
+        monkeypatch.setattr(module, "datetime", Clock)
+    database_module.init_db()
+    return now
+
+
+@pytest.fixture
+def paused_scheduler(monkeypatch, edit_now):
+    runtime = BackgroundScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+    runtime.start(paused=True)
+    try:
+        yield runtime
+    finally:
+        runtime.shutdown()
+
+
+def test_yearly_time_edits_keep_first_date_through_save_and_restore(
+    edit_now, paused_scheduler
+) -> None:
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Годовщина",
+        schedule_type="yearly_date",
+        start_at=datetime(2027, 11, 15, 13, tzinfo=TIMEZONE),
+        timezone=TIMEZONE_NAME,
+    )
+    bot = object()
+    for revision, minute in [(1, 30), (2, 0)]:
+        expected = datetime(2027, 11, 15, 12, minute, tzinfo=TIMEZONE)
+        request = ReminderUpdateRequest(
+            expected_revision=revision,
+            reminder_text="Годовщина",
+            schedule_type="yearly_date",
+            start_at=datetime(2000, 11, 15, 12, minute),
+            timezone_name=TIMEZONE_NAME,
+        )
+        preview = preview_tma_reminder(
+            ReminderPreviewRequest(reminder_id=reminder_id, **request.model_dump()),
+            _chat_id=100,
+        )
+        assert preview.start_at == preview.next_run_at == expected
+
+        saved = api_module.update_tma_reminder(reminder_id, request, 100, bot)
+        [reloaded] = api_module.get_tma_reminders(chat_id=100)
+        assert saved == reloaded
+        assert saved.revision == revision + 1
+        assert saved.start_at == saved.next_run_at == expected
+
+        stored = api_module.get_active_reminder_for_chat(
+            reminder_id=reminder_id, chat_id=100
+        )
+        assert stored.start_at == expected
+        paused_scheduler.remove_job(str(reminder_id))
+        assert scheduler_module.reconcile_reminder_job(bot, stored, now=edit_now)
+        assert paused_scheduler.get_job(str(reminder_id)).next_run_time == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "completion"),
+    [("Памятная дата", False), ("Годовщина", True)],
+    ids=["text-only", "completion-only"],
+)
+def test_yearly_metadata_edit_preserves_deferred_first_run(
+    paused_scheduler, text, completion
+) -> None:
+    deferred = datetime(2029, 11, 15, 12, 30, tzinfo=TIMEZONE)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Годовщина",
+        schedule_type="yearly_date",
+        start_at=deferred,
+        timezone=TIMEZONE_NAME,
+    )
+    request = ReminderUpdateRequest(
+        expected_revision=1,
+        reminder_text=text,
+        schedule_type="yearly_date",
+        start_at=datetime(2000, 11, 15, 12, 30),
+        timezone_name=TIMEZONE_NAME,
+        requires_completion=completion,
+        repeat_interval_minutes=60 if completion else None,
+    )
+    saved = api_module.update_tma_reminder(reminder_id, request, 100, object())
+
+    assert saved.start_at == saved.next_run_at == deferred
+    assert saved.reminder_text == text
+    assert saved.requires_completion == completion
+
+
+@pytest.mark.parametrize(
+    ("anchor", "requested", "expected"),
+    [
+        ("2024-12-05T23:00", "2000-12-05T22:00", "2026-12-05T22:00"),
+        ("2024-12-05T23:00", "2000-12-05T20:30", "2027-12-05T20:30"),
+        ("2024-02-29T13:00", "2000-02-29T12:30", "2028-02-29T12:30"),
+    ],
+    ids=["still-ahead-locally", "already-passed-locally", "leap-day"],
+)
+def test_yearly_edit_next_run_uses_reminder_local_time(
+    edit_now, anchor, requested, expected
+) -> None:
+    # It is still December 5, 21:00 in Honolulu at the frozen UTC instant.
+    local_zone = ZoneInfo("Pacific/Honolulu")
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Годовщина",
+        schedule_type="yearly_date",
+        start_at=datetime.fromisoformat(anchor).replace(tzinfo=local_zone),
+        timezone=local_zone.key,
+    )
+    preview = preview_tma_reminder(
+        ReminderPreviewRequest(
+            reminder_id=reminder_id,
+            expected_revision=1,
+            reminder_text="Годовщина",
+            schedule_type="yearly_date",
+            start_at=datetime.fromisoformat(requested),
+            timezone_name=local_zone.key,
+        ),
+        _chat_id=100,
+    )
+    assert preview.next_run_at == datetime.fromisoformat(expected).replace(
+        tzinfo=local_zone
+    )
+
+
+@pytest.mark.parametrize(
+    ("schedule_type", "fields"),
+    [
+        ("monthly_day", {"month_day": 15}),
+        ("monthly_weekday", {"month_week_number": 3, "day_of_week": "MON"}),
+    ],
+)
+def test_monthly_edit_keeps_same_date_when_time_moves_earlier(
+    edit_now, schedule_type, fields
+) -> None:
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Проверить релиз",
+        schedule_type=schedule_type,
+        start_at=datetime(2027, 11, 15, 13, tzinfo=TIMEZONE),
+        timezone=TIMEZONE_NAME,
+        **fields,
+    )
+    preview = preview_tma_reminder(
+        ReminderPreviewRequest(
+            reminder_id=reminder_id,
+            expected_revision=1,
+            reminder_text="Проверить релиз",
+            schedule_type=schedule_type,
+            start_at=datetime(2027, 11, 15, 12, 30),
+            timezone_name=TIMEZONE_NAME,
+            **fields,
+        ),
+        _chat_id=100,
+    )
+    assert (
+        preview.start_at
+        == preview.next_run_at
+        == datetime(2027, 11, 15, 12, 30, tzinfo=TIMEZONE)
+    )
 
 
 def test_repeating_edit_preview_returns_calculated_next_run_at(

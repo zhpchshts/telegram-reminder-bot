@@ -918,6 +918,130 @@ REMINDER_DELIVERY_OCCURRENCE_COLUMNS = """
 """
 
 
+def _select_equivalent_delivery_occurrence(
+    occurrences: list[sqlite3.Row],
+    *,
+    scheduled_for: str,
+    now_utc: str,
+    stale_before_utc: str,
+    requires_completion: bool,
+) -> sqlite3.Row | None:
+    """Serialize legacy and current keys of the same nominal calendar run."""
+    retry_column = (
+        "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+    )
+    claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+    claimed_column = (
+        "delivery_claimed_at_utc" if requires_completion else "claimed_at_utc"
+    )
+
+    def priority(occurrence: sqlite3.Row) -> tuple[int, str, bool, int]:
+        status = str(occurrence["status"])
+        rank, deadline = 0, ""
+        if status in {"sent", "skipped", "active", "completing", "completed"}:
+            rank = 5
+        elif status != "pending":
+            rank = 4
+        elif requires_completion and occurrence["current_message_id"] is not None:
+            rank = 5
+        elif occurrence[retry_column] and str(occurrence[retry_column]) > now_utc:
+            rank, deadline = 3, str(occurrence[retry_column])
+        elif (
+            occurrence[claim_column]
+            and occurrence[claimed_column]
+            and str(occurrence[claimed_column]) > stale_before_utc
+        ):
+            rank, deadline = 2, str(occurrence[claimed_column])
+        return (
+            rank,
+            deadline,
+            occurrence["scheduled_for_utc"] == scheduled_for,
+            -int(occurrence["id"]),
+        )
+
+    return max(occurrences, key=priority, default=None)
+
+
+def _reconcile_equivalent_pending_deliveries(
+    connection: sqlite3.Connection,
+    occurrences: list[sqlite3.Row],
+    selected: sqlite3.Row | None,
+    *,
+    now_utc: str,
+    requires_completion: bool,
+    covered_by_watermark: bool = False,
+) -> None:
+    if selected is None:
+        return
+    if (
+        not covered_by_watermark
+        and selected["status"] == "pending"
+        and (not requires_completion or selected["current_message_id"] is None)
+    ):
+        retry_column = (
+            "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+        )
+        claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+        retry_at = selected[retry_column]
+        if retry_at is None or str(retry_at) <= now_utc:
+            return
+        deferred_ids = [
+            int(row["id"])
+            for row in occurrences
+            if row["id"] != selected["id"]
+            and row["status"] == "pending"
+            and row[claim_column] is None
+            and (row[retry_column] is None or str(row[retry_column]) < str(retry_at))
+        ]
+        if deferred_ids:
+            table = (
+                "reminder_completion_occurrences"
+                if requires_completion
+                else "reminder_delivery_occurrences"
+            )
+            placeholders = ", ".join("?" for _ in deferred_ids)
+            connection.execute(
+                f"""
+                UPDATE {table}
+                SET {retry_column} = ?, updated_at_utc = ?
+                WHERE id IN ({placeholders}) AND status = 'pending'
+                  AND {claim_column} IS NULL
+                """,
+                (str(retry_at), now_utc, *deferred_ids),
+            )
+        return
+    covered_ids = [
+        int(row["id"])
+        for row in occurrences
+        if row["id"] != selected["id"] and row["status"] == "pending"
+    ]
+    if not covered_ids:
+        return
+    placeholders = ", ".join("?" for _ in covered_ids)
+    if requires_completion:
+        connection.execute(
+            f"""
+            UPDATE reminder_completion_occurrences
+            SET status = 'cancelled', delivery_claim_token = NULL,
+                delivery_claimed_at_utc = NULL, next_repeat_at_utc = NULL,
+                updated_at_utc = ?
+            WHERE id IN ({placeholders}) AND status = 'pending'
+            """,
+            (now_utc, *covered_ids),
+        )
+    else:
+        connection.execute(
+            f"""
+            UPDATE reminder_delivery_occurrences
+            SET status = 'cancelled', claim_token = NULL,
+                claimed_at_utc = NULL, next_attempt_at_utc = NULL,
+                updated_at_utc = ?
+            WHERE id IN ({placeholders}) AND status = 'pending'
+            """,
+            (now_utc, *covered_ids),
+        )
+
+
 def claim_reminder_delivery_occurrence(
     *,
     reminder_id: int,
@@ -928,11 +1052,20 @@ def claim_reminder_delivery_occurrence(
     stale_before: datetime,
     max_attempts: int,
     occurrence_id: int | None = None,
+    equivalent_scheduled_for_utc: tuple[datetime, ...] = (),
 ) -> dict[str, Any]:
     if max_attempts < 1:
         raise ValueError("max_attempts must be greater than or equal to 1.")
 
     scheduled_for = format_utc_datetime(scheduled_for_utc)
+    scheduled_keys = tuple(
+        dict.fromkeys(
+            (scheduled_for,)
+            + tuple(
+                format_utc_datetime(value) for value in equivalent_scheduled_for_utc
+            )
+        )
+    )
     now_utc = format_utc_datetime(now)
     stale_before_utc = format_utc_datetime(stale_before)
 
@@ -947,25 +1080,34 @@ def claim_reminder_delivery_occurrence(
             """,
             (reminder_id,),
         ).fetchone()
-        occurrence_where = """
-            reminder_id = ? AND reminder_revision = ? AND scheduled_for_utc = ?
+        occurrence_where = f"""
+            reminder_id = ? AND reminder_revision = ?
+            AND scheduled_for_utc IN ({", ".join("?" for _ in scheduled_keys)})
         """
         occurrence_params: tuple[Any, ...] = (
             reminder_id,
             expected_revision,
-            scheduled_for,
+            *scheduled_keys,
         )
-        if occurrence_id is not None:
-            occurrence_where += " AND id = ?"
-            occurrence_params += (occurrence_id,)
-        occurrence = connection.execute(
+        occurrences = connection.execute(
             f"""
             SELECT {REMINDER_DELIVERY_OCCURRENCE_COLUMNS}
             FROM reminder_delivery_occurrences
             WHERE {occurrence_where}
             """,
             occurrence_params,
-        ).fetchone()
+        ).fetchall()
+        occurrence = _select_equivalent_delivery_occurrence(
+            occurrences,
+            scheduled_for=scheduled_for,
+            now_utc=now_utc,
+            stale_before_utc=stale_before_utc,
+            requires_completion=False,
+        )
+        if occurrence is not None:
+            # Calendar upgrades can change the UTC key of one nominal run.
+            # Keep its durable retry/claim identity instead of inserting a copy.
+            scheduled_for = str(occurrence["scheduled_for_utc"])
 
         if reminder is None or int(reminder["revision"]) != expected_revision:
             if occurrence is not None and occurrence["status"] == "pending":
@@ -981,8 +1123,20 @@ def claim_reminder_delivery_occurrence(
                 )
             return {"outcome": "stale_revision"}
 
+        if occurrence_id is not None and not any(
+            int(row["id"]) == occurrence_id for row in occurrences
+        ):
+            return {"outcome": "stale_occurrence"}
+        _reconcile_equivalent_pending_deliveries(
+            connection,
+            occurrences,
+            occurrence,
+            now_utc=now_utc,
+            requires_completion=False,
+        )
+
         watermark = reminder["last_handled_scheduled_for_utc"]
-        if watermark is not None and str(watermark) >= scheduled_for:
+        if watermark is not None and str(watermark) >= min(scheduled_keys):
             if occurrence is not None and occurrence["status"] == "pending":
                 connection.execute(
                     """
@@ -994,6 +1148,14 @@ def claim_reminder_delivery_occurrence(
                     """,
                     (now_utc, occurrence["id"]),
                 )
+            _reconcile_equivalent_pending_deliveries(
+                connection,
+                occurrences,
+                occurrence,
+                now_utc=now_utc,
+                requires_completion=False,
+                covered_by_watermark=True,
+            )
             return {"outcome": "already_handled"}
 
         parent_is_active = bool(
@@ -1014,12 +1176,11 @@ def claim_reminder_delivery_occurrence(
                 )
             return {"outcome": "inactive"}
 
-        if occurrence_id is not None and occurrence is None:
-            return {"outcome": "stale_occurrence"}
-
         if occurrence is not None:
             status = str(occurrence["status"])
-            if status in {"sent", "skipped", "failed"}:
+            if status == "failed":
+                return {"outcome": "attempts_exhausted", "occurrence": occurrence}
+            if status in {"sent", "skipped"}:
                 return {"outcome": "already_handled", "occurrence": occurrence}
             if status != "pending":
                 return {"outcome": "inactive", "occurrence": occurrence}
@@ -1076,6 +1237,7 @@ def claim_reminder_delivery_occurrence(
             return {
                 "outcome": "claimed",
                 "occurrence_id": int(occurrence["id"]),
+                "scheduled_for_utc": scheduled_for,
                 "delivery_attempts": attempts + 1,
                 "is_recovery": bool(occurrence["claim_token"]),
             }
@@ -1103,6 +1265,7 @@ def claim_reminder_delivery_occurrence(
         return {
             "outcome": "claimed",
             "occurrence_id": int(cursor.lastrowid),
+            "scheduled_for_utc": scheduled_for,
             "delivery_attempts": 1,
             "is_recovery": False,
         }
@@ -1589,8 +1752,17 @@ def claim_completion_occurrence_delivery(
     claim_token: str,
     now: datetime,
     stale_before: datetime,
+    equivalent_scheduled_for_utc: tuple[datetime, ...] = (),
 ) -> dict[str, Any]:
     scheduled_for = format_utc_datetime(scheduled_for_utc)
+    scheduled_keys = tuple(
+        dict.fromkeys(
+            (scheduled_for,)
+            + tuple(
+                format_utc_datetime(value) for value in equivalent_scheduled_for_utc
+            )
+        )
+    )
     now_utc = format_utc_datetime(now)
     stale_before_utc = format_utc_datetime(stale_before)
 
@@ -1606,42 +1778,85 @@ def claim_completion_occurrence_delivery(
             """,
             (reminder_id,),
         ).fetchone()
-        occurrence_where = """
-            reminder_id = ? AND reminder_revision = ? AND scheduled_for_utc = ?
+        occurrence_where = f"""
+            reminder_id = ? AND reminder_revision = ?
+            AND scheduled_for_utc IN ({", ".join("?" for _ in scheduled_keys)})
         """
         occurrence_params: tuple[Any, ...] = (
             reminder_id,
             expected_revision,
-            scheduled_for,
+            *scheduled_keys,
         )
-        if occurrence_id is not None:
-            occurrence_where += " AND id = ?"
-            occurrence_params += (occurrence_id,)
-        occurrence = connection.execute(
+        occurrences = connection.execute(
             f"""
             SELECT {COMPLETION_OCCURRENCE_COLUMNS}
             FROM reminder_completion_occurrences
             WHERE {occurrence_where}
             """,
             occurrence_params,
-        ).fetchone()
+        ).fetchall()
+        occurrence = _select_equivalent_delivery_occurrence(
+            occurrences,
+            scheduled_for=scheduled_for,
+            now_utc=now_utc,
+            stale_before_utc=stale_before_utc,
+            requires_completion=True,
+        )
+        if occurrence is not None:
+            scheduled_for = str(occurrence["scheduled_for_utc"])
 
         if reminder is None or int(reminder["revision"]) != expected_revision:
             return {"outcome": "stale_revision"}
-        if occurrence_id is not None and occurrence is None:
+        if occurrence_id is not None and not any(
+            int(row["id"]) == occurrence_id for row in occurrences
+        ):
             return {"outcome": "stale_occurrence"}
-        if _is_completion_occurrence_obsolete(reminder, scheduled_for):
+        _reconcile_equivalent_pending_deliveries(
+            connection,
+            occurrences,
+            occurrence,
+            now_utc=now_utc,
+            requires_completion=True,
+        )
+        watermark = reminder["last_handled_scheduled_for_utc"]
+        equivalent_was_delivered = (
+            len(scheduled_keys) > 1
+            and watermark is not None
+            and str(watermark) >= min(scheduled_keys)
+            and (
+                occurrence is None
+                or (
+                    occurrence["status"] == "pending"
+                    and occurrence["current_message_id"] is None
+                )
+            )
+        )
+        if equivalent_was_delivered or _is_completion_occurrence_obsolete(
+            reminder, max(scheduled_keys)
+        ):
             if occurrence is not None:
                 _supersede_completion_occurrence(
                     connection,
                     occurrence_id=int(occurrence["id"]),
                     now_utc=now_utc,
                 )
+                _reconcile_equivalent_pending_deliveries(
+                    connection,
+                    occurrences,
+                    occurrence,
+                    now_utc=now_utc,
+                    requires_completion=True,
+                    covered_by_watermark=True,
+                )
             return {"outcome": "obsolete"}
 
         if occurrence is not None:
             status = str(occurrence["status"])
             if status == "completed":
+                if reminder["status"] != "active" and not (
+                    reminder["status"] == "sent" and reminder["schedule_type"] == "once"
+                ):
+                    return {"outcome": "inactive", "occurrence": occurrence}
                 _advance_reminder_watermark(
                     connection,
                     reminder_id=reminder_id,
@@ -1760,6 +1975,7 @@ def claim_completion_occurrence_delivery(
                 "outcome": "claimed",
                 "occurrence_id": int(occurrence["id"]),
                 "is_recovery": True,
+                "scheduled_for_utc": scheduled_for,
             }
 
         if (
@@ -1795,6 +2011,7 @@ def claim_completion_occurrence_delivery(
             "outcome": "claimed",
             "occurrence_id": int(cursor.lastrowid),
             "is_recovery": False,
+            "scheduled_for_utc": scheduled_for,
         }
 
 

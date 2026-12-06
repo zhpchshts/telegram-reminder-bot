@@ -13,6 +13,7 @@ from starlette.datastructures import State
 from app import api as api_module
 from app import api_auth as api_auth_module
 from app import database as database_module
+from app import reminder_service as reminder_service_module
 from app.api import app
 from app.api_auth import TMA_INIT_DATA_HEADER
 from app.constants import REMINDER_KIND_TEXT
@@ -795,6 +796,63 @@ def test_create_tma_reminder_forwards_idempotency_key(
     assert captured_keys == ["request-12345678"]
 
 
+def test_idempotent_create_after_first_fold_occurrence_only_replays_existing_key(
+    authenticated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_module.init_db()
+    app.state.bot = object()
+    now = datetime.fromisoformat("2026-10-25T00:15:00+00:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(reminder_service_module, "datetime", Clock)
+    monkeypatch.setattr(database_module, "datetime", Clock)
+    scheduled_ids = []
+    monkeypatch.setattr(
+        reminder_service_module,
+        "schedule_reminder",
+        lambda **kwargs: scheduled_ids.append(kwargs["reminder_id"]),
+    )
+    headers = {
+        TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100),
+        "Idempotency-Key": "first-fold-request",
+    }
+    payload = {
+        "reminder_text": "Первое 02:30",
+        "schedule_type": "once",
+        "start_at": "2026-10-25T02:30",
+        "timezone_name": "Europe/Berlin",
+    }
+    created = authenticated_client.post(
+        "/api/tma/reminders", headers=headers, json=payload
+    )
+    assert created.status_code == 201
+    reminder_id = created.json()["id"]
+
+    # At the second 02:15 in Berlin, the selected first 02:30 is already past.
+    now = datetime.fromisoformat("2026-10-25T01:15:00+00:00")
+    replay = authenticated_client.post(
+        "/api/tma/reminders", headers=headers, json=payload
+    )
+    assert replay.status_code == 201
+    assert replay.json()["id"] == reminder_id
+
+    new_request = authenticated_client.post(
+        "/api/tma/reminders",
+        headers={**headers, "Idempotency-Key": "another-fold-request"},
+        json=payload,
+    )
+    assert new_request.status_code == 400
+    assert new_request.json() == {"detail": "start_at must be in the future."}
+    active = database_module.get_active_reminders_for_chat(100)
+    assert [row["id"] for row in active] == [reminder_id]
+    assert scheduled_ids == [reminder_id]
+
+
 def test_idempotent_create_response_uses_current_stored_revision(
     authenticated_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -906,6 +964,33 @@ def test_create_tma_reminder_validates_idempotency_key_format(
     )
 
     assert response.status_code == 422
+
+
+def test_preview_rejects_first_fold_occurrence_when_it_has_already_passed(
+    authenticated_client,
+    monkeypatch,
+) -> None:
+    now = datetime.fromisoformat("2026-10-25T01:15:00+00:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(reminder_service_module, "datetime", Clock)
+    response = authenticated_client.post(
+        "/api/tma/reminder-preview",
+        headers={TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)},
+        json={
+            "reminder_text": "Первое 02:30 уже прошло",
+            "schedule_type": "once",
+            "start_at": "2026-10-25T02:30:00",
+            "timezone_name": "Europe/Berlin",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "start_at must be in the future."}
 
 
 def test_update_tma_reminder_endpoint_preserves_auto_delete_setting(

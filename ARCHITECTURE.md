@@ -159,6 +159,28 @@ reconciliation работает с канонической revision.
   `Asia/Yekaterinburg`; каждое напоминание сохраняет собственную IANA timezone.
   Изменение настройки чата не переписывает существующие напоминания. Delivery-
   timestamps и watermarks хранятся как UTC.
+- **Календарные повторы:** `every_days` и `every_week` сохраняют локальное время
+  в timezone напоминания; период измеряется календарными днями/неделями, а не
+  фиксированными 24-часовыми отрезками. Для разового напоминания и календарного
+  повтора в DST gap выбирается первый существующий местный момент
+  (02:30 → 03:00 при пропуске часа с 02:00 до 03:00); в DST fold — только первое
+  вхождение. Корректировка отдельного запуска не меняет локальное время
+  последующих повторов.
+  При восстановлении jobs эти же правила пересчитывают будущие срабатывания
+  существующих напоминаний без изменения сохранённых `start_at`, timezone и
+  revision.
+  Для старого разового напоминания сохраняется второе вхождение, если оно явно
+  записано со своим UTC-смещением, а отслеживание этой версии началось после
+  первого вхождения и не позже второго.
+  Сохранённая граница обработки старого интервального расписания закрывает
+  соответствующее календарное срабатывание, даже если его UTC-время изменилось.
+  При доставке однозначно соответствующие старые и новые ключи срабатывания
+  проверяются в одной SQLite-транзакции для той же revision: уже выполненная
+  отправка, отложенный retry и действующий claim сохраняют силу. Неоднозначные
+  совпадения разных календарных событий при историческом скачке часового пояса
+  на целые сутки автоматически не объединяются; точный сохранённый ключ имеет
+  приоритет. Для переосмысления таких исторических записей потребовались бы
+  дополнительные данные о версии алгоритма, которых в существующей схеме нет.
 - **Revision/CAS:** edit-preview и TMA update/delete требуют
   `expected_revision`; командный `/delete` сохраняет совместимый сценарий без
   revision. Update увеличивает revision. Scheduler jobs, delivery/completion
@@ -201,7 +223,7 @@ backfill явно. `/ready` не запускает миграции: он то�
 | TMA auth и chat context | `handlers.py`, `tma_auth.py`, `tma_launch.py`, `api_auth.py` | `test_tma_auth.py`, `test_tma_launch.py`, `test_api_auth.py`, `test_api_http.py`, `test_handlers.py` |
 | TMA UI и HTTP-контракт | `tma/*`, `api.py`, `api_models.py`, `TMA_API.md` | `test_tma_ux.py`, `test_tma_completion.py`, `test_tma_auto_delete.py`, `test_api.py`, `test_api_models.py`, `test_api_http.py` |
 | CRUD, CAS, idempotency | `reminder_service.py`, `database.py`, `scheduler.py` | `test_reminder_service.py`, `test_database.py`, `test_api.py`, `test_api_http.py`, `test_recurring_reminder_edit.py` |
-| Парсинг и расчёт расписаний | `reminder_parsing.py`, `schedule_calculations.py`, `scheduler.py` | `test_reminder_parsing.py`, `test_schedule_calculations.py`, `test_scheduler.py` |
+| Парсинг и расчёт расписаний | `reminder_parsing.py`, `schedule_calculations.py`, `calendar_trigger.py`, `scheduler.py` | `test_reminder_parsing.py`, `test_schedule_calculations.py`, `test_scheduler.py` |
 | Доставка, retry, restore, автоудаление | `scheduler.py`, `database.py` | `test_scheduler.py`, `test_database.py`, `test_tma_auto_delete.py` |
 | Completion | `completion_handlers.py`, `completion_service.py`, `database.py`, `scheduler.py` | `test_completion_handlers.py`, `test_completion.py`, `test_tma_completion.py` |
 | Weather | `weather_service.py`, `scheduler.py`, `database.py` | `test_weather_service.py`, `test_scheduler.py`, `test_database.py` |

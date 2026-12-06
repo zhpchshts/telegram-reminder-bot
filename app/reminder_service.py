@@ -45,6 +45,7 @@ from app.formatting import (
 )
 from app.reminder_mapping import build_reminder_read_data
 from app.reminder_models import ReminderCreateData, ReminderReadData
+from app.schedule_calculations import resolve_local_datetime
 from app.scheduler import (
     build_reminder_trigger,
     format_next_run_line,
@@ -129,6 +130,11 @@ def validate_day_of_week(day_of_week: str | None) -> None:
 def validate_reminder_kind(reminder_kind: str) -> None:
     if reminder_kind not in VALID_REMINDER_KINDS:
         raise ValueError("reminder_kind is invalid.")
+
+
+def is_start_at_in_past(data: ReminderCreateData) -> bool:
+    start_at = resolve_local_datetime(data.start_at, ZoneInfo(data.timezone_name))
+    return start_at.astimezone(timezone.utc) <= datetime.now(timezone.utc)
 
 
 def validate_reminder_create_data(data: ReminderCreateData) -> None:
@@ -340,11 +346,7 @@ def create_scheduled_reminder(
             )
             return replayed_reminder_id
 
-    reminder_timezone = ZoneInfo(data.timezone_name)
-    start_at = data.start_at
-    if start_at.tzinfo is None:
-        start_at = start_at.replace(tzinfo=reminder_timezone)
-    if start_at <= datetime.now(reminder_timezone):
+    if is_start_at_in_past(data):
         raise ValueError("start_at must be in the future.")
 
     # Constructing the trigger can fail for an invalid timezone or an interval

@@ -921,6 +921,343 @@ def test_occurrence_watermark_requires_expected_revision(
     assert reminder["last_handled_scheduled_for_utc"] is None
 
 
+def prepare_equivalent_delivery_claims(monkeypatch, tmp_path, requires_completion):
+    use_test_db(monkeypatch, tmp_path)
+    reminder_id = database.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Календарное срабатывание",
+        schedule_type="every_days",
+        start_at=datetime(2026, 3, 28, 9, 0),
+        interval_days=1,
+        timezone="Europe/Berlin",
+        requires_completion=requires_completion,
+        repeat_interval_minutes=60 if requires_completion else None,
+    )
+    table = (
+        "reminder_completion_occurrences"
+        if requires_completion
+        else "reminder_delivery_occurrences"
+    )
+
+    def claim(scheduled_for, *, token, now, aliases=(), occurrence_id=None):
+        kwargs = dict(
+            reminder_id=reminder_id,
+            expected_revision=1,
+            scheduled_for_utc=scheduled_for,
+            claim_token=token,
+            now=now,
+            stale_before=now - timedelta(minutes=2),
+            equivalent_scheduled_for_utc=aliases,
+            occurrence_id=occurrence_id,
+        )
+        if requires_completion:
+            return database.claim_completion_occurrence_delivery(
+                **kwargs, rendered_text="Календарное срабатывание"
+            )
+        return database.claim_reminder_delivery_occurrence(**kwargs, max_attempts=10)
+
+    def rows():
+        with database.get_connection() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(f"SELECT * FROM {table} ORDER BY id")
+            ]
+
+    return reminder_id, table, claim, rows
+
+
+@pytest.mark.parametrize("requires_completion", [False, True])
+@pytest.mark.parametrize("protection", ["retry", "claim"])
+def test_equivalent_calendar_claim_preserves_durable_retry_and_claim(
+    monkeypatch, tmp_path, requires_completion, protection
+) -> None:
+    reminder_id, table, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    canonical = datetime.fromisoformat("2026-03-29T07:00:00+00:00")
+    legacy = datetime.fromisoformat("2026-03-29T08:00:00+00:00")
+    first = claim(
+        legacy,
+        token="old-process",
+        now=datetime.fromisoformat("2026-03-29T08:01:00+00:00"),
+    )
+    occurrence_id = first["occurrence_id"]
+    retry_column = (
+        "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+    )
+    claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+    claimed_column = (
+        "delivery_claimed_at_utc" if requires_completion else "claimed_at_utc"
+    )
+    if protection == "retry":
+        with database.get_connection() as connection:
+            connection.execute(
+                f"UPDATE {table} SET {retry_column} = ?, {claim_column} = NULL, "
+                f"{claimed_column} = NULL, last_error = ? WHERE id = ?",
+                ("2026-03-29T08:05:00+00:00", "RetryAfter", occurrence_id),
+            )
+    database.init_db()
+    before = rows()
+    parent_before = dict(database.get_reminder_from_db(reminder_id))
+    early = claim(
+        canonical,
+        aliases=(legacy,),
+        token="new-process",
+        now=datetime.fromisoformat("2026-03-29T08:02:00+00:00"),
+    )
+    assert early["outcome"] == (
+        "retry_scheduled" if protection == "retry" else "delivery_in_progress"
+    )
+    assert rows() == before
+    assert dict(database.get_reminder_from_db(reminder_id)) == parent_before
+
+    due = claim(
+        canonical,
+        aliases=(legacy,),
+        token="due-process",
+        now=datetime.fromisoformat("2026-03-29T08:05:00+00:00"),
+    )
+    assert due["outcome"] == "claimed"
+    assert due["occurrence_id"] == occurrence_id
+    assert due["scheduled_for_utc"] == "2026-03-29T08:00:00+00:00"
+    competing = claim(
+        legacy,
+        aliases=(canonical,),
+        occurrence_id=occurrence_id,
+        token="competing-worker",
+        now=datetime.fromisoformat("2026-03-29T08:05:01+00:00"),
+    )
+    assert competing["outcome"] == "delivery_in_progress"
+    assert len(rows()) == 1
+    assert rows()[0][claim_column] == "due-process"
+
+
+@pytest.mark.parametrize(
+    ("requires_completion", "status", "outcome"),
+    [
+        (False, "sent", "already_handled"),
+        (False, "failed", "attempts_exhausted"),
+        (True, "active", "already_delivered"),
+        (True, "completed", "already_completed"),
+        (True, "failed", "inconsistent"),
+    ],
+)
+def test_equivalent_terminal_occurrence_cancels_pending_sibling_without_resending(
+    monkeypatch, tmp_path, requires_completion, status, outcome
+) -> None:
+    reminder_id, table, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    canonical = datetime.fromisoformat("2026-10-25T00:30:00+00:00")
+    legacy = datetime.fromisoformat("2026-10-25T01:30:00+00:00")
+    now = datetime.fromisoformat("2026-10-25T01:31:00+00:00")
+    completed = claim(canonical, token="first-fold", now=now)
+    pending = claim(legacy, token="second-fold", now=now)
+    with database.get_connection() as connection:
+        connection.execute(
+            f"UPDATE {table} SET status = ? WHERE id = ?",
+            (status, completed["occurrence_id"]),
+        )
+    completed_before = rows()[0]
+    result = claim(
+        legacy,
+        aliases=(canonical,),
+        occurrence_id=pending["occurrence_id"],
+        token="restarted-worker",
+        now=now,
+    )
+    assert result["outcome"] == outcome
+    assert rows()[0] == completed_before
+    assert len(rows()) == 2
+    assert rows()[1]["status"] == "cancelled"
+    claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+    retry_column = (
+        "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+    )
+    assert rows()[1][claim_column] is None
+    assert rows()[1][retry_column] is None
+    assert database.get_reminder_from_db(reminder_id)["revision"] == 1
+
+
+@pytest.mark.parametrize("requires_completion", [False, True])
+def test_equivalent_pending_sibling_waits_for_retry_then_leaves_due_queue(
+    monkeypatch, tmp_path, requires_completion
+) -> None:
+    _, table, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    canonical = datetime.fromisoformat("2026-03-29T07:00:00+00:00")
+    legacy = datetime.fromisoformat("2026-03-29T08:00:00+00:00")
+    now = datetime.fromisoformat("2026-03-29T08:02:00+00:00")
+    retry_at = datetime.fromisoformat("2026-03-29T08:05:00+00:00")
+    old = claim(legacy, token="old", now=now)
+    sibling = claim(canonical, token="other-old-key", now=now)
+    claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+    claimed_column = (
+        "delivery_claimed_at_utc" if requires_completion else "claimed_at_utc"
+    )
+    retry_column = (
+        "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+    )
+    with database.get_connection() as connection:
+        connection.execute(
+            f"UPDATE {table} SET {claim_column} = NULL, {claimed_column} = NULL, "
+            f"{retry_column} = ?, last_error = ? WHERE id = ?",
+            (retry_at.isoformat(), "RetryAfter", old["occurrence_id"]),
+        )
+        connection.execute(
+            f"UPDATE {table} SET {claim_column} = NULL, {claimed_column} = NULL, "
+            f"{retry_column} = ? WHERE id = ?",
+            (now.isoformat(), sibling["occurrence_id"]),
+        )
+    before = rows()
+    blocked = claim(canonical, aliases=(legacy,), token="early", now=now)
+    assert blocked["outcome"] == "retry_scheduled"
+    after = rows()
+    assert after[0] == before[0]
+    assert after[1][retry_column] == "2026-03-29T08:05:00+00:00"
+    for key, value in before[1].items():
+        if key not in {retry_column, "updated_at_utc"}:
+            assert after[1][key] == value
+    due_rows = (
+        database.get_due_completion_occurrences
+        if requires_completion
+        else database.get_due_reminder_delivery_occurrences
+    )
+    assert due_rows(now=now, stale_before=now - timedelta(minutes=2), limit=100) == []
+    due = claim(canonical, aliases=(legacy,), token="due", now=retry_at)
+    assert due["outcome"] == "claimed"
+    competing = claim(
+        legacy,
+        aliases=(canonical,),
+        occurrence_id=old["occurrence_id"],
+        token="competing",
+        now=retry_at,
+    )
+    assert competing["outcome"] == "delivery_in_progress"
+    if requires_completion:
+        assert (
+            database.activate_claimed_completion_occurrence(
+                occurrence_id=due["occurrence_id"],
+                claim_token="due",
+                message_id=501,
+                sent_at=retry_at,
+            )["outcome"]
+            == "activated"
+        )
+    else:
+        assert database.finalize_reminder_delivery_occurrence(
+            occurrence_id=due["occurrence_id"], claim_token="due", outcome="sent"
+        )
+    terminal = claim(
+        legacy,
+        aliases=(canonical,),
+        occurrence_id=old["occurrence_id"],
+        token="after-send",
+        now=retry_at,
+    )
+    assert terminal["outcome"] == (
+        "already_delivered" if requires_completion else "already_handled"
+    )
+    assert (
+        due_rows(now=retry_at, stale_before=retry_at - timedelta(minutes=2), limit=100)
+        == []
+    )
+    assert len(rows()) == 2
+
+
+@pytest.mark.parametrize("parent_status", ["deleted", "missed"])
+def test_completed_equivalent_cannot_reactivate_inactive_once_reminder(
+    monkeypatch, tmp_path, parent_status
+) -> None:
+    reminder_id, table, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, True
+    )
+    canonical = datetime.fromisoformat("2026-03-29T01:00:00+00:00")
+    legacy = datetime.fromisoformat("2026-03-29T01:30:00+00:00")
+    now = datetime.fromisoformat("2026-03-29T01:35:00+00:00")
+    completed = claim(legacy, token="old-process", now=now)
+    with database.get_connection() as connection:
+        connection.execute(
+            f"UPDATE {table} SET status = 'completed', completed_at_utc = ? WHERE id = ?",
+            (now.isoformat(), completed["occurrence_id"]),
+        )
+        connection.execute(
+            "UPDATE reminders SET schedule_type = 'once', status = ? WHERE id = ?",
+            (parent_status, reminder_id),
+        )
+    parent_before = dict(database.get_reminder_from_db(reminder_id))
+    occurrence_before = rows()
+    result = claim(canonical, aliases=(legacy,), token="new-process", now=now)
+    assert result["outcome"] == "inactive"
+    assert dict(database.get_reminder_from_db(reminder_id)) == parent_before
+    assert rows() == occurrence_before
+
+
+@pytest.mark.parametrize("requires_completion", [False, True])
+def test_equivalent_retry_keeps_other_fresh_claim_unchanged(
+    monkeypatch, tmp_path, requires_completion
+) -> None:
+    _, table, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    canonical = datetime.fromisoformat("2026-03-29T07:00:00+00:00")
+    legacy = datetime.fromisoformat("2026-03-29T08:00:00+00:00")
+    now = datetime.fromisoformat("2026-03-29T08:02:00+00:00")
+    old = claim(legacy, token="old-retry", now=now)
+    claim(canonical, token="fresh-owner", now=now)
+    claim_column = "delivery_claim_token" if requires_completion else "claim_token"
+    claimed_column = (
+        "delivery_claimed_at_utc" if requires_completion else "claimed_at_utc"
+    )
+    retry_column = (
+        "next_repeat_at_utc" if requires_completion else "next_attempt_at_utc"
+    )
+    with database.get_connection() as connection:
+        connection.execute(
+            f"UPDATE {table} SET {claim_column} = NULL, {claimed_column} = NULL, "
+            f"{retry_column} = ? WHERE id = ?",
+            ("2026-03-29T08:05:00+00:00", old["occurrence_id"]),
+        )
+    before = rows()
+    result = claim(canonical, aliases=(legacy,), token="third-process", now=now)
+    assert result["outcome"] == "retry_scheduled"
+    assert rows() == before
+    assert rows()[1][claim_column] == "fresh-owner"
+
+
+@pytest.mark.parametrize("requires_completion", [False, True])
+def test_equivalent_fold_watermark_blocks_retry_after_delivered_row_retention(
+    monkeypatch, tmp_path, requires_completion
+) -> None:
+    reminder_id, _, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    canonical = datetime.fromisoformat("2026-10-25T00:30:00+00:00")
+    legacy = datetime.fromisoformat("2026-10-25T01:30:00+00:00")
+    now = datetime.fromisoformat("2026-10-25T01:35:00+00:00")
+    old = claim(legacy, token="old-fold", now=now)
+    with database.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET last_handled_scheduled_for_utc = ? WHERE id = ?",
+            (canonical.isoformat(), reminder_id),
+        )
+    parent_before = dict(database.get_reminder_from_db(reminder_id))
+    result = claim(
+        legacy,
+        aliases=(canonical,),
+        occurrence_id=old["occurrence_id"],
+        token="restored-worker",
+        now=now,
+    )
+    assert result["outcome"] == (
+        "obsolete" if requires_completion else "already_handled"
+    )
+    assert len(rows()) == 1
+    assert rows()[0]["status"] == ("superseded" if requires_completion else "sent")
+    assert dict(database.get_reminder_from_db(reminder_id)) == parent_before
+
+
 def test_delivery_claim_serializes_processes_and_allows_stale_recovery(
     monkeypatch,
     tmp_path,

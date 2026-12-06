@@ -39,6 +39,7 @@ from app.database import (
 )
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData
+from app.schedule_calculations import get_equivalent_occurrence_times
 
 LOGGER = logging.getLogger(__name__)
 
@@ -210,6 +211,7 @@ async def deliver_completion_occurrence(
     *,
     occurrence_id: int | None = None,
     expected_revision: int | None = None,
+    equivalent_scheduled_for_utc: tuple[datetime, ...] = (),
 ) -> str:
     now = datetime.now(timezone.utc)
     claim_token = uuid4().hex
@@ -226,6 +228,10 @@ async def deliver_completion_occurrence(
         claim_token=claim_token,
         now=now,
         stale_before=now - COMPLETION_DELIVERY_CLAIM_TIMEOUT,
+        equivalent_scheduled_for_utc=(
+            equivalent_scheduled_for_utc
+            or get_equivalent_occurrence_times(reminder, scheduled_for_utc)
+        ),
     )
     outcome = str(claim["outcome"])
     if outcome == "stale_revision":

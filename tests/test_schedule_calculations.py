@@ -1,4 +1,5 @@
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,6 +17,7 @@ from app.schedule_calculations import (
     get_monthly_day_datetime_on_or_after,
     get_nearest_monthly_day_datetime,
     get_yearly_datetime_on_or_after,
+    resolve_local_datetime,
 )
 
 
@@ -24,6 +26,47 @@ def test_parse_time() -> None:
 
     assert result.hour == 12
     assert result.minute == 12
+
+
+@pytest.mark.parametrize(
+    ("timezone_name", "selected", "expected"),
+    [
+        ("Europe/Berlin", "2026-03-29T01:59:59", "2026-03-29T01:59:59+01:00"),
+        ("Europe/Berlin", "2026-03-29T02:00:00", "2026-03-29T03:00:00+02:00"),
+        ("Europe/Berlin", "2026-03-29T02:30:00", "2026-03-29T03:00:00+02:00"),
+        (
+            "Europe/Berlin",
+            "2026-03-29T02:59:59.999999",
+            "2026-03-29T03:00:00+02:00",
+        ),
+        ("Europe/Berlin", "2026-03-29T03:00:00", "2026-03-29T03:00:00+02:00"),
+        ("Europe/Berlin", "2026-10-25T02:30:00", "2026-10-25T02:30:00+02:00"),
+        ("Australia/Lord_Howe", "2026-10-04T02:15:00", "2026-10-04T02:30:00+11:00"),
+        ("Pacific/Apia", "2011-12-30T12:30:00", "2011-12-31T00:00:00+14:00"),
+    ],
+)
+def test_resolve_local_datetime_uses_first_valid_instant(
+    timezone_name, selected, expected
+) -> None:
+    value = datetime.fromisoformat(selected)
+    actual = resolve_local_datetime(value, ZoneInfo(timezone_name))
+
+    assert actual.isoformat() == expected
+    assert actual.fold == 0
+    assert value.isoformat() == selected
+
+
+def test_resolve_local_datetime_retains_stored_wall_fields_and_first_fold() -> None:
+    local_timezone = ZoneInfo("Europe/Berlin")
+    stored_gap = datetime.fromisoformat("2026-03-29T02:30:00+01:00")
+    second_fold = datetime(2026, 10, 25, 2, 30, tzinfo=local_timezone, fold=1)
+
+    assert resolve_local_datetime(stored_gap, local_timezone).isoformat() == (
+        "2026-03-29T03:00:00+02:00"
+    )
+    assert resolve_local_datetime(second_fold).isoformat() == (
+        "2026-10-25T02:30:00+02:00"
+    )
 
 
 def test_parse_datetime() -> None:

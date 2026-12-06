@@ -1,9 +1,11 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from aiogram.exceptions import (
@@ -13,8 +15,10 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 from aiogram.methods import DeleteMessage, SendMessage
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app import database as database_module
+from app import completion_service as completion_service_module
 from app import reminder_service as reminder_service_module
 from app import scheduler as scheduler_module
 from app.constants import REMINDER_KIND_TEXT, REMINDER_KIND_WEATHER
@@ -26,6 +30,7 @@ from app.scheduler import (
     send_healthcheck,
 )
 from app.reminder_models import ReminderCreateData, ReminderReadData
+from app.schedule_calculations import get_equivalent_occurrence_times
 
 
 class FakeScheduler:
@@ -186,8 +191,9 @@ def test_schedule_once_reminder_adds_date_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "date"
-    assert job["run_date"] == start_at
+    expected = start_at.replace(tzinfo=ZoneInfo("Asia/Yekaterinburg"))
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(expected, expected) is None
     assert job["id"] == "1"
     assert job["replace_existing"] is True
     assert job["func"] == scheduler_module.run_scheduled_reminder
@@ -219,7 +225,7 @@ def test_schedule_reminder_does_not_replace_higher_revision_job(monkeypatch) -> 
     assert fake_scheduler.jobs == []
 
 
-def test_schedule_every_days_reminder_adds_interval_job(monkeypatch) -> None:
+def test_schedule_every_days_reminder_registers_selected_calendar_interval(monkeypatch):
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
 
@@ -235,9 +241,11 @@ def test_schedule_every_days_reminder_adds_interval_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "interval"
-    assert job["days"] == 3
-    assert job["start_date"] == start_at
+    expected = start_at.replace(tzinfo=ZoneInfo("Asia/Yekaterinburg"))
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(
+        expected, expected
+    ) == expected + timedelta(days=3)
     assert job["id"] == "2"
 
 
@@ -467,7 +475,7 @@ def test_stale_reconciler_after_delete_removes_zombie_job(monkeypatch) -> None:
     assert fake_scheduler.removed_job_ids == [str(reminder_id), str(reminder_id)]
 
 
-def test_schedule_every_week_reminder_adds_interval_job(monkeypatch) -> None:
+def test_schedule_every_week_reminder_registers_selected_calendar_interval(monkeypatch):
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
 
@@ -483,13 +491,15 @@ def test_schedule_every_week_reminder_adds_interval_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "interval"
-    assert job["weeks"] == 2
-    assert job["start_date"] == start_at
+    expected = start_at.replace(tzinfo=ZoneInfo("Asia/Yekaterinburg"))
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(
+        expected, expected
+    ) == expected + timedelta(weeks=2)
     assert job["id"] == "3"
 
 
-def test_schedule_monthly_weekday_reminder_adds_cron_job(monkeypatch) -> None:
+def test_schedule_monthly_weekday_reminder_registers_selected_weekday(monkeypatch):
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
 
@@ -506,12 +516,12 @@ def test_schedule_monthly_weekday_reminder_adds_cron_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "cron"
-    assert job["day"] == "1-7"
-    assert job["day_of_week"] == "mon"
-    assert job["hour"] == 12
-    assert job["minute"] == 12
-    assert job["start_date"] == start_at
+    local_timezone = ZoneInfo("Asia/Yekaterinburg")
+    expected = start_at.replace(tzinfo=local_timezone)
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(expected, expected) == datetime(
+        2026, 7, 6, 12, 12, tzinfo=local_timezone
+    )
     assert job["id"] == "4"
 
 
@@ -684,7 +694,747 @@ def test_get_latest_unhandled_run_at_handles_dst() -> None:
     assert scheduler_module.get_latest_unhandled_run_at(
         reminder,
         now=datetime(2026, 3, 29, 2, 0, tzinfo=timezone.utc),
-    ) == datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)
+    ) == datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(
+    params=[
+        (season, schedule_type)
+        for season in ("spring", "fall")
+        for schedule_type in (
+            "once",
+            "every_days",
+            "every_week",
+            "monthly_day",
+            "monthly_weekday",
+            "yearly_date",
+        )
+    ],
+    ids=lambda case: "-".join(case),
+)
+def dst_calendar_case(request):
+    season, schedule_type = request.param
+    spring = season == "spring"
+    start_at = datetime.fromisoformat(
+        "2026-03-29T02:30:00+01:00" if spring else "2026-10-25T02:30:00+02:00"
+    )
+    fields = {
+        "once": {},
+        "every_days": {"interval_days": 1},
+        "every_week": {"interval_weeks": 1, "day_of_week": "SUN"},
+        "monthly_day": {"month_day": 29 if spring else 25},
+        "monthly_weekday": {
+            "month_week_number": 5 if spring else 4,
+            "day_of_week": "SUN",
+        },
+        "yearly_date": {},
+    }[schedule_type]
+    following_dates = {
+        "once": (None, None),
+        "every_days": ("2026-03-30T00:30:00+00:00", "2026-10-26T01:30:00+00:00"),
+        "every_week": ("2026-04-05T00:30:00+00:00", "2026-11-01T01:30:00+00:00"),
+        "monthly_day": ("2026-04-29T00:30:00+00:00", "2026-11-25T01:30:00+00:00"),
+        "monthly_weekday": (
+            "2026-05-31T00:30:00+00:00",
+            "2026-11-22T01:30:00+00:00",
+        ),
+        "yearly_date": ("2027-03-29T00:30:00+00:00", "2027-10-25T00:30:00+00:00"),
+    }
+    following = following_dates[schedule_type][0 if spring else 1]
+    return SimpleNamespace(
+        season=season,
+        fields=fields,
+        args={
+            "schedule_type": schedule_type,
+            "start_at": start_at,
+            "timezone_name": "Europe/Berlin",
+            **fields,
+        },
+        expected=datetime.fromisoformat(
+            "2026-03-29T01:00:00+00:00" if spring else "2026-10-25T00:30:00+00:00"
+        ),
+        following=datetime.fromisoformat(following) if following else None,
+    )
+
+
+def test_registered_trigger_preview_and_catchup_share_dst_rules(
+    monkeypatch, dst_calendar_case
+) -> None:
+    case = dst_calendar_case
+    # Register a real APScheduler job, without starting a loop or sending a message.
+    runtime = AsyncIOScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+    schedule_reminder(bot=FakeBot(), reminder_id=1, **case.args)
+    trigger = runtime.get_job("1").trigger
+    before = case.expected - timedelta(minutes=45)
+
+    first = trigger.get_next_fire_time(None, before)
+    assert first.astimezone(timezone.utc) == case.expected
+    assert first.fold == 0
+    following = trigger.get_next_fire_time(first, first)
+    assert (following.astimezone(timezone.utc) if following else None) == case.following
+    preview = scheduler_module.get_next_run_at_for_schedule(**case.args, now=before)
+    assert preview.astimezone(timezone.utc) == case.expected
+    if case.following is not None:
+        # Starting/restarting between the first and second fall-back 02:30 must
+        # not manufacture a second occurrence for the same local calendar date.
+        restarted = trigger.get_next_fire_time(
+            None, case.expected + timedelta(seconds=1)
+        )
+        assert restarted.astimezone(timezone.utc) == case.following
+
+    reminder = build_reminder_data(
+        **case.args,
+        tracking_started_at=case.expected - timedelta(days=1),
+    )
+    after = case.expected + timedelta(hours=1)
+    assert scheduler_module.get_latest_unhandled_run_at(reminder, now=after) == (
+        case.expected
+    )
+    reminder = replace(reminder, last_handled_scheduled_for_utc=case.expected)
+    assert scheduler_module.get_latest_unhandled_run_at(reminder, now=after) is None
+
+
+@pytest.mark.parametrize("first_delivery", ["live", "restore"])
+def test_dst_delivery_and_restoration_preserve_anchor_and_do_not_duplicate(
+    monkeypatch, tmp_path, scheduler_clock, dst_calendar_case, first_delivery
+) -> None:
+    case = dst_calendar_case
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Календарное время",
+        schedule_type=case.args["schedule_type"],
+        start_at=case.args["start_at"],
+        timezone="Europe/Berlin",
+        **case.fields,
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET delivery_tracking_started_at_utc = ? WHERE id = ?",
+            (
+                database_module.format_utc_datetime(case.expected - timedelta(days=1)),
+                reminder_id,
+            ),
+        )
+    original = database_module.get_reminder_from_db(reminder_id)
+    scheduler_clock.current = case.expected + timedelta(minutes=10)
+    fake_scheduler = FakeScheduler()
+    monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
+    bot = FakeBot()
+    bot.sent_at = scheduler_clock.current
+
+    if first_delivery == "live":
+        asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    else:
+        asyncio.run(scheduler_module.restore_active_reminders(bot))
+    assert len(bot.messages) == 1
+    saved = database_module.get_reminder_from_db(reminder_id)
+    assert saved["last_handled_scheduled_for_utc"] == (
+        database_module.format_utc_datetime(case.expected)
+    )
+    assert (saved["start_at"], saved["timezone"], saved["revision"]) == (
+        original["start_at"],
+        original["timezone"],
+        original["revision"],
+    )
+
+    # The repeated autumn wall time is one hour later in UTC. Both a live
+    # callback and another restart must respect the already handled occurrence.
+    scheduler_clock.current = case.expected + timedelta(hours=1, minutes=10)
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    assert len(bot.messages) == 1
+    regular_jobs = [job for job in fake_scheduler.jobs if job["id"] == str(reminder_id)]
+    if case.following is not None:
+        assert regular_jobs
+        assert (
+            regular_jobs[-1]["next_run_time"].astimezone(timezone.utc) == case.following
+        )
+        actual_next = regular_jobs[-1]["trigger"].get_next_fire_time(
+            None, scheduler_clock.current
+        )
+        assert actual_next.astimezone(timezone.utc) == case.following
+
+
+@pytest.mark.parametrize("season", ["spring", "fall"])
+@pytest.mark.parametrize(
+    ("schedule_type", "fields", "days"),
+    [
+        ("every_days", {"interval_days": 1}, 1),
+        ("every_days", {"interval_days": 2}, 2),
+        ("every_week", {"interval_weeks": 1}, 7),
+        ("every_week", {"interval_weeks": 2}, 14),
+    ],
+)
+def test_calendar_intervals_keep_local_time_and_original_phase(
+    season, schedule_type, fields, days
+) -> None:
+    local_timezone = ZoneInfo("Europe/Berlin")
+    transition_day = (
+        datetime(2026, 3, 29, 9, tzinfo=local_timezone)
+        if season == "spring"
+        else datetime(2026, 10, 25, 9, tzinfo=local_timezone)
+    )
+    selected = transition_day - timedelta(days=days)
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type=schedule_type,
+        start_at=datetime.fromisoformat(selected.isoformat()),
+        timezone_name="Europe/Berlin",
+        **fields,
+    )
+    first = trigger.get_next_fire_time(None, selected)
+    following = trigger.get_next_fire_time(first, first)
+
+    assert following.isoformat() == transition_day.isoformat()
+    actual_interval = following.astimezone(timezone.utc) - first.astimezone(
+        timezone.utc
+    )
+    assert actual_interval == timedelta(
+        days=days, hours=-1 if season == "spring" else 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("schedule_type", "fields"),
+    [
+        ("every_days", {"interval_days": 1}),
+        ("every_week", {"interval_weeks": 1}),
+        ("monthly_day", {"month_day": 31}),
+        ("yearly_date", {}),
+    ],
+)
+def test_calendar_trigger_stops_after_last_representable_occurrence(
+    schedule_type, fields
+) -> None:
+    selected = datetime(9999, 12, 31, 9, tzinfo=ZoneInfo("Europe/Berlin"))
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type=schedule_type,
+        start_at=selected,
+        timezone_name="Europe/Berlin",
+        **fields,
+    )
+    first = trigger.get_next_fire_time(None, selected)
+
+    assert first.isoformat() == "9999-12-31T09:00:00+01:00"
+    assert trigger.get_next_fire_time(first, first) is None
+    assert trigger.get_next_fire_time(None, first + timedelta(hours=1)) is None
+
+
+def test_calendar_trigger_handles_search_at_earliest_representable_date() -> None:
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type="every_days",
+        interval_days=1,
+        start_at=datetime(1, 1, 1, 9, tzinfo=timezone.utc),
+        timezone_name="UTC",
+    )
+
+    assert trigger.get_next_fire_time(
+        None, datetime.min.replace(tzinfo=timezone.utc)
+    ) == (datetime(1, 1, 1, 9, tzinfo=timezone.utc))
+    assert (
+        trigger.get_next_fire_time(
+            datetime.max.replace(tzinfo=timezone.utc),
+            datetime.max.replace(tzinfo=timezone.utc),
+        )
+        is None
+    )
+
+
+@pytest.fixture(
+    params=[
+        (
+            "every_days",
+            1,
+            "2026-10-24T09:00:00+02:00",
+            "2026-10-25T07:00:00+00:00",
+            "2026-10-25T08:00:00+00:00",
+            "2026-10-26T08:00:00+00:00",
+        ),
+        (
+            "every_days",
+            2,
+            "2026-10-23T09:00:00+02:00",
+            "2026-10-25T07:00:00+00:00",
+            "2026-10-25T08:00:00+00:00",
+            "2026-10-27T08:00:00+00:00",
+        ),
+        (
+            "every_week",
+            1,
+            "2026-10-18T09:00:00+02:00",
+            "2026-10-25T07:00:00+00:00",
+            "2026-10-25T08:00:00+00:00",
+            "2026-11-01T08:00:00+00:00",
+        ),
+        (
+            "every_days",
+            1,
+            "2026-10-24T00:30:00+02:00",
+            "2026-10-25T22:30:00+00:00",
+            "2026-10-25T23:30:00+00:00",
+            "2026-10-26T23:30:00+00:00",
+        ),
+        (
+            "every_week",
+            2,
+            "2026-10-12T00:30:00+02:00",
+            "2026-10-25T22:30:00+00:00",
+            "2026-10-25T23:30:00+00:00",
+            "2026-11-08T23:30:00+00:00",
+        ),
+    ],
+    ids=["daily", "every-two-days", "weekly", "daily-midnight", "fortnight-midnight"],
+)
+def legacy_interval_case(request):
+    schedule_type, interval, anchor, handled, canonical, following = request.param
+    fields = {
+        "interval_days" if schedule_type == "every_days" else "interval_weeks": interval
+    }
+    return SimpleNamespace(
+        args={
+            "schedule_type": schedule_type,
+            "start_at": datetime.fromisoformat(anchor),
+            "timezone_name": "Europe/Berlin",
+            **fields,
+        },
+        fields=fields,
+        handled=datetime.fromisoformat(handled),
+        canonical=datetime.fromisoformat(canonical),
+        following=datetime.fromisoformat(following),
+    )
+
+
+def test_legacy_interval_watermark_covers_same_calendar_occurrence(
+    legacy_interval_case,
+) -> None:
+    case = legacy_interval_case
+    reminder = build_reminder_data(**case.args, last_handled_at=case.handled)
+
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=case.canonical - timedelta(minutes=45)
+        )
+        is None
+    )
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=case.canonical + timedelta(minutes=15)
+        )
+        is None
+    )
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=case.following + timedelta(minutes=15)
+        )
+        == case.following
+    )
+    assert reminder.last_handled_scheduled_for_utc == case.handled
+
+
+def test_nonlegacy_watermark_does_not_cover_later_calendar_occurrence(
+    legacy_interval_case,
+) -> None:
+    case = legacy_interval_case
+    reminder = build_reminder_data(
+        **case.args, last_handled_at=case.canonical - timedelta(minutes=15)
+    )
+
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=case.canonical + timedelta(minutes=15)
+        )
+        == case.canonical
+    )
+    reminder = replace(reminder, last_handled_scheduled_for_utc=case.canonical)
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=case.following + timedelta(minutes=15)
+        )
+        == case.following
+    )
+
+
+@pytest.mark.parametrize("after_new_time", [False, True], ids=["before", "after"])
+def test_restore_and_reconcile_do_not_repeat_legacy_interval_delivery(
+    monkeypatch, tmp_path, scheduler_clock, legacy_interval_case, after_new_time
+) -> None:
+    case = legacy_interval_case
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Уже доставлено по старому интервалу",
+        schedule_type=case.args["schedule_type"],
+        start_at=case.args["start_at"],
+        timezone="Europe/Berlin",
+        **case.fields,
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET last_handled_scheduled_for_utc = ? WHERE id = ?",
+            (database_module.format_utc_datetime(case.handled), reminder_id),
+        )
+    original = dict(database_module.get_reminder_from_db(reminder_id))
+    scheduler_clock.current = case.canonical + timedelta(
+        minutes=15 if after_new_time else -45
+    )
+    runtime = AsyncIOScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+    bot = FakeBot()
+
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    assert bot.messages == []
+    assert (
+        runtime.get_job(str(reminder_id)).next_run_time.astimezone(timezone.utc)
+        == case.following
+    )
+    assert dict(database_module.get_reminder_from_db(reminder_id)) == original
+
+    runtime.remove_job(str(reminder_id))
+    reminder = scheduler_module.build_reminder_read_data(
+        database_module.get_reminder_from_db(reminder_id)
+    )
+    assert scheduler_module.reconcile_reminder_job(
+        bot, reminder, now=scheduler_clock.current
+    )
+    assert (
+        runtime.get_job(str(reminder_id)).next_run_time.astimezone(timezone.utc)
+        == case.following
+    )
+    scheduler_clock.current = case.canonical + timedelta(minutes=15)
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    assert bot.messages == []
+    assert dict(database_module.get_reminder_from_db(reminder_id)) == original
+
+    scheduler_clock.current = case.following + timedelta(minutes=15)
+    bot.sent_at = scheduler_clock.current
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    assert len(bot.messages) == 1
+    assert database_module.get_reminder_from_db(reminder_id)[
+        "last_handled_scheduled_for_utc"
+    ] == database_module.format_utc_datetime(case.following)
+
+
+@pytest.mark.parametrize(
+    ("tracking_delta", "expected_minute"),
+    [(-1, 0), (0, 0), (1, 60), (60, 60), (61, None)],
+)
+def test_stored_once_second_fold_respects_tracking_boundaries(
+    tracking_delta, expected_minute
+) -> None:
+    first = datetime(2026, 10, 25, 0, 30, tzinfo=timezone.utc)
+    reminder = build_reminder_data(
+        schedule_type="once",
+        start_at=datetime.fromisoformat("2026-10-25T02:30:00+01:00"),
+        timezone_name="Europe/Berlin",
+        tracking_started_at=first + timedelta(minutes=tracking_delta),
+        interval_days=None,
+    )
+    assert scheduler_module.get_latest_unhandled_run_at(
+        reminder, now=first + timedelta(hours=2)
+    ) == (
+        first + timedelta(minutes=expected_minute)
+        if expected_minute is not None
+        else None
+    )
+    assert (
+        scheduler_module.get_next_run_at_for_schedule(
+            schedule_type="once",
+            start_at=reminder.start_at,
+            timezone_name=reminder.timezone_name,
+            now=first - timedelta(minutes=1),
+        ).astimezone(timezone.utc)
+        == first
+    )
+
+
+@pytest.mark.parametrize("delivery", ["live_at_due", "restore_after_due"])
+@pytest.mark.parametrize(
+    "requires_completion", [False, True], ids=["plain", "completion"]
+)
+def test_restore_once_created_between_folds_delivers_at_stored_second_occurrence(
+    monkeypatch, tmp_path, scheduler_clock, delivery, requires_completion
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(completion_service_module, "datetime", scheduler_clock)
+    start_at = datetime.fromisoformat("2026-10-25T02:30:00+01:00")
+    due = start_at.astimezone(timezone.utc)
+    tracked_from = due - timedelta(minutes=20)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Вторые 02:30",
+        schedule_type="once",
+        start_at=start_at,
+        timezone="Europe/Berlin",
+        requires_completion=requires_completion,
+        repeat_interval_minutes=60 if requires_completion else None,
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET delivery_tracking_started_at_utc = ? WHERE id = ?",
+            (database_module.format_utc_datetime(tracked_from), reminder_id),
+        )
+    runtime = AsyncIOScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+    bot = FakeBot()
+    scheduler_clock.current = due - timedelta(minutes=1)
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    job = runtime.get_job(str(reminder_id))
+    assert job.next_run_time.astimezone(timezone.utc) == due
+    assert (
+        job.trigger.get_next_fire_time(None, scheduler_clock.current).astimezone(
+            timezone.utc
+        )
+        == due
+    )
+    assert not bot.messages
+
+    runtime.remove_job(str(reminder_id))
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert scheduler_module.get_next_run_at(reminder_id).astimezone(timezone.utc) == due
+    assert not bot.messages
+
+    scheduler_clock.current = due
+    if delivery == "live_at_due":
+        bot.sent_at = scheduler_clock.current
+        asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    else:
+        scheduler_clock.current += timedelta(minutes=1)
+        bot.sent_at = scheduler_clock.current
+        asyncio.run(scheduler_module.restore_active_reminders(bot))
+    assert len(bot.messages) == 1
+    row = database_module.get_reminder_from_db(reminder_id)
+    assert row["status"] == ("active" if requires_completion else "sent")
+    assert row["last_handled_scheduled_for_utc"] == database_module.format_utc_datetime(
+        due
+    )
+    assert row["start_at"] == start_at.isoformat()
+
+    runtime.remove_job(str(reminder_id))
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert runtime.get_job(str(reminder_id)) is None
+    assert len(bot.messages) == 1
+
+
+def test_legacy_spring_watermark_is_not_moved_backwards() -> None:
+    handled = datetime(2026, 3, 29, 8, tzinfo=timezone.utc)
+    reminder = build_reminder_data(
+        start_at=datetime.fromisoformat("2026-03-28T09:00:00+01:00"),
+        timezone_name="Europe/Berlin",
+        last_handled_at=handled,
+    )
+
+    assert scheduler_module.get_effective_handled_scheduled_for(reminder) == handled
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            reminder, now=handled + timedelta(minutes=15)
+        )
+        is None
+    )
+    assert scheduler_module.get_latest_unhandled_run_at(
+        reminder, now=datetime(2026, 3, 30, 7, 15, tzinfo=timezone.utc)
+    ) == datetime(2026, 3, 30, 7, tzinfo=timezone.utc)
+
+
+def test_reconcile_new_revision_does_not_inherit_legacy_interval_watermark(
+    monkeypatch, tmp_path
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    data = {
+        "chat_id": 100,
+        "reminder_text": "Расписание изменено",
+        "schedule_type": "every_days",
+        "interval_days": 1,
+        "start_at": datetime.fromisoformat("2026-10-24T09:00:00+02:00"),
+        "timezone": "Europe/Berlin",
+    }
+    reminder_id = database_module.create_reminder_in_db(**data)
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET last_handled_scheduled_for_utc = ? WHERE id = ?",
+            ("2026-10-25T07:00:00+00:00", reminder_id),
+        )
+    stale = scheduler_module.build_reminder_read_data(
+        database_module.get_reminder_from_db(reminder_id)
+    )
+    assert database_module.update_reminder_in_db(
+        reminder_id=reminder_id, expected_revision=1, **data
+    )
+    current = scheduler_module.build_reminder_read_data(
+        database_module.get_reminder_from_db(reminder_id)
+    )
+    assert current.revision == 2
+    assert current.last_handled_scheduled_for_utc is None
+    runtime = AsyncIOScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+
+    assert scheduler_module.reconcile_reminder_job(
+        FakeBot(), stale, now=datetime(2026, 10, 25, 7, 15, tzinfo=timezone.utc)
+    )
+    job = runtime.get_job(str(reminder_id))
+    assert job.name == "reminder-revision:2"
+    assert job.next_run_time.astimezone(timezone.utc) == datetime(
+        2026, 10, 25, 8, tzinfo=timezone.utc
+    )
+
+
+@pytest.fixture
+def pending_legacy_case(dst_calendar_case):
+    case = dst_calendar_case
+    args = dict(case.args)
+    spring = case.season == "spring"
+    if args["schedule_type"] in {"every_days", "every_week"}:
+        days = 1 if args["schedule_type"] == "every_days" else 7
+        anchor = datetime.fromisoformat(
+            "2026-03-29T09:00:00+01:00" if spring else "2026-10-25T09:00:00+02:00"
+        ) - timedelta(days=days)
+        args["start_at"] = anchor
+        legacy = datetime.fromisoformat(
+            "2026-03-29T08:00:00+00:00" if spring else "2026-10-25T07:00:00+00:00"
+        )
+        canonical = datetime.fromisoformat(
+            "2026-03-29T07:00:00+00:00" if spring else "2026-10-25T08:00:00+00:00"
+        )
+    else:
+        legacy = datetime.fromisoformat(
+            "2026-03-29T01:30:00+00:00" if spring else "2026-10-25T01:30:00+00:00"
+        )
+        canonical = case.expected
+        if args["schedule_type"] == "once" and not spring:
+            args["start_at"] = datetime.fromisoformat("2026-10-25T02:30:00+01:00")
+    return SimpleNamespace(
+        args=args, fields=case.fields, legacy=legacy, canonical=canonical
+    )
+
+
+def test_legacy_occurrence_identity_is_symmetric(pending_legacy_case) -> None:
+    case = pending_legacy_case
+    reminder = build_reminder_data(**case.args)
+
+    assert get_equivalent_occurrence_times(reminder, case.canonical) == (case.legacy,)
+    assert get_equivalent_occurrence_times(reminder, case.legacy) == (case.canonical,)
+
+
+@pytest.mark.parametrize(
+    "requires_completion", [False, True], ids=["plain", "completion"]
+)
+def test_restore_and_worker_reuse_legacy_retry_without_early_or_duplicate_send(
+    monkeypatch, tmp_path, scheduler_clock, pending_legacy_case, requires_completion
+) -> None:
+    case = pending_legacy_case
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(completion_service_module, "datetime", scheduler_clock)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Сохранённая повторная попытка",
+        schedule_type=case.args["schedule_type"],
+        start_at=case.args["start_at"],
+        timezone="Europe/Berlin",
+        requires_completion=requires_completion,
+        repeat_interval_minutes=60 if requires_completion else None,
+        **case.fields,
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            "UPDATE reminders SET delivery_tracking_started_at_utc = ? WHERE id = ?",
+            (
+                database_module.format_utc_datetime(case.canonical - timedelta(days=1)),
+                reminder_id,
+            ),
+        )
+    attempt_time = max(case.legacy, case.canonical)
+    retry_at = attempt_time + timedelta(minutes=5)
+    claim_args = {
+        "reminder_id": reminder_id,
+        "expected_revision": 1,
+        "scheduled_for_utc": case.legacy,
+        "claim_token": "legacy-claim",
+        "now": attempt_time,
+        "stale_before": attempt_time - timedelta(minutes=10),
+    }
+    if requires_completion:
+        claim = database_module.claim_completion_occurrence_delivery(
+            **claim_args, rendered_text="Сохранённая повторная попытка"
+        )
+        table = "reminder_completion_occurrences"
+        assert database_module.reschedule_completion_occurrence_after_error(
+            occurrence_id=claim["occurrence_id"],
+            expected_status="pending",
+            expected_message_id=None,
+            next_attempt_at=retry_at,
+            attempts=1,
+            last_error="TelegramRetryAfter: synthetic",
+        )
+        process_worker = completion_service_module.process_due_completion_occurrences
+    else:
+        claim = database_module.claim_reminder_delivery_occurrence(
+            **claim_args, max_attempts=5
+        )
+        table = "reminder_delivery_occurrences"
+        assert database_module.reschedule_reminder_delivery_occurrence(
+            occurrence_id=claim["occurrence_id"],
+            claim_token="legacy-claim",
+            next_attempt_at=retry_at,
+            last_error="TelegramRetryAfter: synthetic",
+        )
+        process_worker = scheduler_module.process_due_reminder_deliveries
+    assert claim["outcome"] == "claimed"
+
+    def rows():
+        with database_module.get_connection() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(
+                    f"SELECT * FROM {table} WHERE reminder_id = ?", (reminder_id,)
+                ).fetchall()
+            ]
+
+    original = rows()
+    runtime = AsyncIOScheduler(timezone="UTC")
+    monkeypatch.setattr(scheduler_module, "scheduler", runtime)
+    bot = FakeBot()
+    scheduler_clock.current = retry_at - timedelta(minutes=3)
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    asyncio.run(process_worker(bot))
+    assert bot.messages == []
+    assert rows() == original
+
+    scheduler_clock.current = retry_at + timedelta(seconds=1)
+    bot.sent_at = scheduler_clock.current
+    asyncio.run(process_worker(bot))
+    assert len(bot.messages) == 1
+    delivered = rows()
+    assert len(delivered) == 1
+    assert delivered[0]["id"] == claim["occurrence_id"]
+    assert delivered[0]["scheduled_for_utc"] == database_module.format_utc_datetime(
+        case.legacy
+    )
+    assert delivered[0]["status"] == ("active" if requires_completion else "sent")
+    assert database_module.get_reminder_from_db(reminder_id)[
+        "last_handled_scheduled_for_utc"
+    ] == database_module.format_utc_datetime(case.legacy)
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    asyncio.run(process_worker(bot))
+    assert len(bot.messages) == 1
+
+
+@pytest.mark.parametrize(
+    "target", ["2011-12-30T10:00:00+00:00", "2011-12-30T10:30:00+00:00"]
+)
+def test_whole_day_jump_does_not_alias_distinct_canonical_occurrences(target) -> None:
+    reminder = build_reminder_data(
+        start_at=datetime.fromisoformat("2011-12-29T00:30:00-10:00"),
+        timezone_name="Pacific/Apia",
+    )
+
+    # The old key for skipped Dec 30 equals the NEW Dec 31 00:30 key.
+    # With no stored generation marker these are deliberately not merged.
+    assert (
+        get_equivalent_occurrence_times(reminder, datetime.fromisoformat(target)) == ()
+    )
 
 
 def test_get_latest_unhandled_run_at_has_iteration_limit(monkeypatch) -> None:
@@ -2545,7 +3295,7 @@ def test_build_reminder_message_propagates_retryable_weather_failure(
     ) == timedelta(seconds=17)
 
 
-def test_schedule_monthly_day_reminder_adds_cron_job(monkeypatch) -> None:
+def test_schedule_monthly_day_reminder_registers_selected_day(monkeypatch) -> None:
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
 
@@ -2561,15 +3311,16 @@ def test_schedule_monthly_day_reminder_adds_cron_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "cron"
-    assert job["day"] == 11
-    assert job["hour"] == 12
-    assert job["minute"] == 12
-    assert job["start_date"] == start_at
+    local_timezone = ZoneInfo("Asia/Yekaterinburg")
+    expected = start_at.replace(tzinfo=local_timezone)
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(expected, expected) == datetime(
+        2026, 7, 11, 12, 12, tzinfo=local_timezone
+    )
     assert job["id"] == "7"
 
 
-def test_schedule_last_month_day_reminder_adds_cron_job(monkeypatch) -> None:
+def test_schedule_last_month_day_reminder_registers_calendar_month_end(monkeypatch):
     fake_scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", fake_scheduler)
 
@@ -2585,9 +3336,12 @@ def test_schedule_last_month_day_reminder_adds_cron_job(monkeypatch) -> None:
 
     job = fake_scheduler.jobs[0]
 
-    assert job["trigger"] == "cron"
-    assert job["day"] == "last"
-    assert job["start_date"] == start_at
+    local_timezone = ZoneInfo("Asia/Yekaterinburg")
+    expected = start_at.replace(tzinfo=local_timezone)
+    assert job["trigger"].get_next_fire_time(None, expected) == expected
+    assert job["trigger"].get_next_fire_time(expected, expected) == datetime(
+        2026, 3, 31, 12, 12, tzinfo=local_timezone
+    )
 
 
 def test_schedule_healthcheck_adds_one_time_startup_job(monkeypatch) -> None:

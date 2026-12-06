@@ -27,6 +27,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
+from app.calendar_trigger import CalendarReminderTrigger
 from app.config import APP_TIMEZONE_NAME
 from app.completion_service import (
     deliver_completion_occurrence,
@@ -69,7 +70,11 @@ from app.database import (
 from app.formatting import format_datetime_ru
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData
-from app.schedule_calculations import get_month_day_range_for_week_number
+from app.schedule_calculations import (
+    get_equivalent_occurrence_times,
+    get_month_day_range_for_week_number,
+    resolve_local_datetime,
+)
 from app.weather_service import WeatherServiceError, build_weather_report
 
 scheduler = AsyncIOScheduler()
@@ -638,6 +643,7 @@ async def deliver_reminder_occurrence(
     *,
     is_catchup: bool,
     expected_revision: int | None = None,
+    equivalent_scheduled_for_utc: tuple[datetime, ...] = (),
 ) -> str:
     scheduled_for = ensure_timezone_aware(scheduled_for_utc).astimezone(timezone.utc)
     now = datetime.now(timezone.utc)
@@ -697,6 +703,7 @@ async def deliver_reminder_occurrence(
             reminder,
             scheduled_for,
             f"{message_prefix}{reminder.reminder_text}",
+            equivalent_scheduled_for_utc=equivalent_scheduled_for_utc,
         )
         if completion_outcome in {
             DELIVERY_OUTCOME_SENT,
@@ -854,12 +861,14 @@ async def deliver_persisted_reminder_occurrence(
     occurrence_id: int | None = None,
     expected_revision: int | None = None,
 ) -> str:
+    equivalents = get_equivalent_occurrence_times(reminder, scheduled_for_utc)
     if reminder.requires_completion:
         return await deliver_reminder_occurrence(
             bot,
             reminder,
             scheduled_for_utc,
             is_catchup=is_catchup,
+            equivalent_scheduled_for_utc=equivalents,
         )
 
     now = datetime.now(timezone.utc)
@@ -879,6 +888,7 @@ async def deliver_persisted_reminder_occurrence(
             stale_before=now - REMINDER_DELIVERY_CLAIM_TIMEOUT,
             max_attempts=REMINDER_DELIVERY_MAX_ATTEMPTS,
             occurrence_id=occurrence_id,
+            equivalent_scheduled_for_utc=equivalents,
         )
     except sqlite3.Error:
         LOGGER.exception(
@@ -904,6 +914,8 @@ async def deliver_persisted_reminder_occurrence(
 
     claimed_occurrence_id = int(claim["occurrence_id"])
     attempts = int(claim["delivery_attempts"])
+    if "scheduled_for_utc" in claim:
+        scheduled_for_utc = parse_utc_datetime(str(claim["scheduled_for_utc"]))
 
     async def assert_claim_is_owned() -> None:
         is_owned = await asyncio.to_thread(
@@ -1436,6 +1448,29 @@ def build_reminder_trigger_kwargs(
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
+def _resolve_once_run_at(
+    start_at: datetime,
+    job_timezone: ZoneInfo,
+    tracking_started_at_utc: datetime | None,
+) -> datetime:
+    first = resolve_local_datetime(start_at, job_timezone)
+    if tracking_started_at_utc is None or start_at.tzinfo is None:
+        return first
+
+    # A stored offset can identify the second fold. Keep it when the first
+    # occurrence was already past at the start of this reminder revision.
+    stored = start_at.astimezone(job_timezone)
+    if (
+        stored.fold == 1
+        and stored.replace(tzinfo=None) == start_at.replace(tzinfo=None)
+        and first.astimezone(timezone.utc)
+        < tracking_started_at_utc
+        <= stored.astimezone(timezone.utc)
+    ):
+        return stored
+    return first
+
+
 def build_reminder_trigger(
     *,
     schedule_type: str,
@@ -1446,26 +1481,72 @@ def build_reminder_trigger(
     month_week_number: int | None = None,
     month_day: int | None = None,
     timezone_name: str | None = None,
+    tracking_started_at_utc: datetime | None = None,
 ):
+    job_timezone = ZoneInfo(timezone_name or APP_TIMEZONE_NAME)
+    if schedule_type == "once":
+        return DateTrigger(
+            run_date=_resolve_once_run_at(
+                start_at, job_timezone, tracking_started_at_utc
+            ),
+            timezone=job_timezone,
+        )
+
+    # Interpret the stored local fields as a nominal UTC calendar. DST is
+    # resolved only after choosing each date, without changing the anchor.
     trigger_kwargs = build_reminder_trigger_kwargs(
         schedule_type=schedule_type,
-        start_at=start_at,
+        start_at=start_at.replace(tzinfo=timezone.utc, fold=0),
         interval_days=interval_days,
         interval_weeks=interval_weeks,
         day_of_week=day_of_week,
         month_week_number=month_week_number,
         month_day=month_day,
-        timezone_name=timezone_name,
+        timezone_name="UTC",
     )
     trigger_type = trigger_kwargs.pop("trigger")
 
-    if trigger_type == "date":
-        return DateTrigger(**trigger_kwargs)
-
     if trigger_type == "interval":
-        return IntervalTrigger(**trigger_kwargs)
+        calendar_trigger = IntervalTrigger(**trigger_kwargs)
+    else:
+        calendar_trigger = CronTrigger(**trigger_kwargs)
+    return CalendarReminderTrigger(calendar_trigger, job_timezone)
 
-    return CronTrigger(**trigger_kwargs)
+
+def get_effective_handled_scheduled_for(reminder: ReminderReadData) -> datetime | None:
+    """Cover the same nominal occurrence after upgrading legacy intervals.
+
+    The persisted watermark belongs to this revision: editing a reminder clears
+    it atomically. Do not rewrite it or infer an occurrence from its local date;
+    an old absolute interval can fire on the preceding local date after DST.
+    """
+    handled = reminder.last_handled_scheduled_for_utc
+    if handled is None:
+        return None
+    handled = handled.astimezone(timezone.utc)
+    if reminder.schedule_type == "every_days":
+        days = reminder.interval_days
+    elif reminder.schedule_type == "every_week":
+        days = 7 * reminder.interval_weeks if reminder.interval_weeks else None
+    else:
+        return handled
+    if not days or days < 0:
+        return handled
+
+    anchor = ensure_timezone_aware(reminder.start_at, reminder.timezone_name)
+    interval = timedelta(days=days)
+    index, remainder = divmod(handled - anchor.astimezone(timezone.utc), interval)
+    if index < 0 or remainder:
+        return handled
+
+    try:
+        nominal = anchor.replace(tzinfo=None) + index * interval
+        canonical = resolve_local_datetime(
+            nominal, ZoneInfo(reminder.timezone_name)
+        ).astimezone(timezone.utc)
+    except OverflowError:
+        return handled
+    return max(handled, canonical)
 
 
 def get_latest_unhandled_run_at(
@@ -1483,6 +1564,7 @@ def get_latest_unhandled_run_at(
         month_week_number=reminder.month_week_number,
         month_day=reminder.month_day,
         timezone_name=reminder.timezone_name,
+        tracking_started_at_utc=reminder.delivery_tracking_started_at_utc,
     )
 
     if reminder.last_handled_scheduled_for_utc is None:
@@ -1490,7 +1572,7 @@ def get_latest_unhandled_run_at(
         lower_bound_is_inclusive = True
         search_from = lower_bound - timedelta(microseconds=1)
     else:
-        lower_bound = reminder.last_handled_scheduled_for_utc.astimezone(timezone.utc)
+        lower_bound = get_effective_handled_scheduled_for(reminder)
         lower_bound_is_inclusive = False
         search_from = lower_bound + timedelta(microseconds=1)
 
@@ -1550,6 +1632,7 @@ def get_next_run_at_for_schedule(
     month_day: int | None = None,
     timezone_name: str | None = None,
     now: datetime | None = None,
+    tracking_started_at_utc: datetime | None = None,
 ) -> datetime | None:
     job_timezone = ZoneInfo(timezone_name or APP_TIMEZONE_NAME)
 
@@ -1569,9 +1652,38 @@ def get_next_run_at_for_schedule(
         month_week_number=month_week_number,
         month_day=month_day,
         timezone_name=timezone_name,
+        tracking_started_at_utc=tracking_started_at_utc,
     )
 
     return trigger.get_next_fire_time(None, current_time)
+
+
+def _get_next_run_at_after_handled(
+    reminder: ReminderReadData, *, now: datetime
+) -> datetime | None:
+    lower_bound = ensure_timezone_aware(now, "UTC").astimezone(timezone.utc)
+    handled = get_effective_handled_scheduled_for(reminder)
+    if handled is not None:
+        lower_bound = max(lower_bound, handled)
+    if lower_bound == datetime.max.replace(tzinfo=timezone.utc):
+        return None
+    next_run_at = get_next_run_at_for_schedule(
+        schedule_type=reminder.schedule_type,
+        start_at=reminder.start_at,
+        interval_days=reminder.interval_days,
+        interval_weeks=reminder.interval_weeks,
+        day_of_week=reminder.day_of_week,
+        month_week_number=reminder.month_week_number,
+        month_day=reminder.month_day,
+        timezone_name=reminder.timezone_name,
+        tracking_started_at_utc=reminder.delivery_tracking_started_at_utc,
+        now=lower_bound + timedelta(microseconds=1),
+    )
+    # APScheduler's DateTrigger returns its date even when the search starts
+    # after it. A handled or expired once reminder has no future job.
+    if next_run_at is not None and next_run_at.astimezone(timezone.utc) > lower_bound:
+        return next_run_at
+    return None
 
 
 def schedule_reminder(
@@ -1588,6 +1700,7 @@ def schedule_reminder(
     timezone_name: str | None = None,
     next_run_time: datetime | None = None,
     reminder_revision: int = 1,
+    tracking_started_at_utc: datetime | None = None,
 ) -> None:
     job_kwargs: dict[str, Any] = {
         "args": [bot, reminder_id],
@@ -1600,7 +1713,7 @@ def schedule_reminder(
     }
     if next_run_time is not None:
         job_kwargs["next_run_time"] = next_run_time
-    trigger_kwargs = build_reminder_trigger_kwargs(
+    trigger = build_reminder_trigger(
         schedule_type=schedule_type,
         start_at=start_at,
         interval_days=interval_days,
@@ -1609,6 +1722,7 @@ def schedule_reminder(
         month_week_number=month_week_number,
         month_day=month_day,
         timezone_name=timezone_name,
+        tracking_started_at_utc=tracking_started_at_utc,
     )
     with get_reminder_mutation_lock(reminder_id):
         current_job = scheduler.get_job(str(reminder_id))
@@ -1626,7 +1740,7 @@ def schedule_reminder(
             return
         scheduler.add_job(
             run_scheduled_reminder,
-            **trigger_kwargs,
+            trigger=trigger,
             **job_kwargs,
         )
 
@@ -1650,6 +1764,7 @@ def schedule_reminder_data(
         timezone_name=reminder.timezone_name,
         next_run_time=next_run_time,
         reminder_revision=reminder.revision,
+        tracking_started_at_utc=reminder.delivery_tracking_started_at_utc,
     )
 
 
@@ -1698,16 +1813,9 @@ def reconcile_reminder_job(
         ):
             return False
 
-        next_run_time = get_next_run_at_for_schedule(
-            schedule_type=canonical_reminder.schedule_type,
-            start_at=canonical_reminder.start_at,
-            interval_days=canonical_reminder.interval_days,
-            interval_weeks=canonical_reminder.interval_weeks,
-            day_of_week=canonical_reminder.day_of_week,
-            month_week_number=canonical_reminder.month_week_number,
-            month_day=canonical_reminder.month_day,
-            timezone_name=canonical_reminder.timezone_name,
-            now=now + timedelta(microseconds=1),
+        next_run_time = _get_next_run_at_after_handled(
+            canonical_reminder,
+            now=now,
         )
         if next_run_time is None:
             return False
@@ -1917,16 +2025,9 @@ def _schedule_future_restored_reminder(
     scheduling_stage: str,
 ) -> bool:
     context.stage = calculation_stage
-    next_run_time = get_next_run_at_for_schedule(
-        schedule_type=reminder.schedule_type,
-        start_at=reminder.start_at,
-        interval_days=reminder.interval_days,
-        interval_weeks=reminder.interval_weeks,
-        day_of_week=reminder.day_of_week,
-        month_week_number=reminder.month_week_number,
-        month_day=reminder.month_day,
-        timezone_name=reminder.timezone_name,
-        now=now + timedelta(microseconds=1),
+    next_run_time = _get_next_run_at_after_handled(
+        reminder,
+        now=now,
     )
     if next_run_time is None:
         return False
@@ -2068,9 +2169,10 @@ async def _restore_once_reminder(
         stats.record_delivery_outcome(outcome)
         return
 
-    start_at_utc = ensure_timezone_aware(
+    start_at_utc = _resolve_once_run_at(
         reminder.start_at,
-        reminder.timezone_name,
+        ZoneInfo(reminder.timezone_name),
+        reminder.delivery_tracking_started_at_utc,
     ).astimezone(timezone.utc)
     if start_at_utc <= fresh_now:
         if start_at_utc < reminder.delivery_tracking_started_at_utc:

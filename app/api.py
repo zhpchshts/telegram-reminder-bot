@@ -55,6 +55,7 @@ from app.reminder_service import (
     delete_active_reminder_for_chat,
     get_active_reminder_for_chat,
     get_chat_timezone_name,
+    is_start_at_in_past,
     list_active_reminders_for_chat,
     set_chat_timezone_for_chat,
     update_active_reminder_for_chat,
@@ -284,17 +285,6 @@ def get_bot_from_app_state(request: Request) -> Bot:
         )
 
     return bot
-
-
-def is_start_at_in_past(data: ReminderCreateData) -> bool:
-    timezone = ZoneInfo(data.timezone_name)
-    now = datetime.now(timezone)
-
-    start_at = data.start_at
-    if start_at.tzinfo is None:
-        start_at = start_at.replace(tzinfo=timezone)
-
-    return start_at <= now
 
 
 def validate_reminder_update_data(

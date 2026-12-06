@@ -1,7 +1,156 @@
 import calendar
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, timedelta, timezone as datetime_timezone, tzinfo
+from zoneinfo import ZoneInfo
 
 from app.constants import LAST_DAY_OF_MONTH, VALID_WEEKDAYS
+from app.reminder_models import ReminderReadData
+
+
+def resolve_local_datetime(
+    value: datetime,
+    timezone: tzinfo | None = None,
+) -> datetime:
+    """Resolve wall-clock fields: first fold, or the first valid time after a gap.
+
+    This deliberately does not convert an existing offset to another timezone:
+    persisted reminder anchors contain the user's selected local date and time.
+    Keep that anchor unchanged and resolve each occurrence independently.
+    """
+    local_timezone = timezone or value.tzinfo
+    if local_timezone is None:
+        return value
+
+    wall_time = value.replace(tzinfo=None, fold=0)
+
+    def roundtrip(candidate: datetime, *, fold: int = 0) -> datetime:
+        return (
+            candidate.replace(tzinfo=local_timezone, fold=fold)
+            .astimezone(datetime_timezone.utc)
+            .astimezone(local_timezone)
+        )
+
+    first = roundtrip(wall_time)
+    if first.replace(tzinfo=None) == wall_time:
+        return first
+
+    # A gap's two hypothetical offsets bracket the missing local time. Find
+    # the transition boundary, rather than keeping minutes (02:30 -> 03:30).
+    upper = min(
+        candidate.replace(tzinfo=None)
+        for candidate in (first, roundtrip(wall_time, fold=1))
+        if candidate.replace(tzinfo=None) > wall_time
+    )
+    lower = wall_time
+    while upper - lower > timedelta(microseconds=1):
+        middle = lower + (upper - lower) // 2
+        if roundtrip(middle).replace(tzinfo=None) == middle:
+            upper = middle
+        else:
+            lower = middle
+    return roundtrip(upper)
+
+
+def get_equivalent_occurrence_times(
+    reminder: ReminderReadData, scheduled_for_utc: datetime
+) -> tuple[datetime, ...]:
+    """Find legacy/new UTC keys for the same nominal calendar occurrence.
+
+    The result is symmetric so a durable retry and a new scheduler callback
+    reuse the same claim. No stored reminder or delivery fields are changed.
+    """
+    zone = ZoneInfo(reminder.timezone_name)
+    anchor = reminder.start_at
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=zone)
+    anchor_wall = anchor.replace(tzinfo=None, fold=0)
+    anchor_utc = anchor.astimezone(datetime_timezone.utc)
+    target = scheduled_for_utc.astimezone(datetime_timezone.utc)
+    schedule_type = reminder.schedule_type
+    interval_days = (
+        reminder.interval_days
+        if schedule_type == "every_days"
+        else 7 * (reminder.interval_weeks or 0)
+    )
+
+    def is_occurrence(nominal: datetime) -> bool:
+        if nominal < anchor_wall:
+            return False
+        days = (nominal.date() - anchor_wall.date()).days
+        if schedule_type == "once":
+            return nominal == anchor_wall
+        if schedule_type in {"every_days", "every_week"}:
+            return bool(interval_days and days % interval_days == 0)
+        if schedule_type == "monthly_day":
+            day = reminder.month_day
+            if day == LAST_DAY_OF_MONTH:
+                day = calendar.monthrange(nominal.year, nominal.month)[1]
+            return nominal.day == day
+        if schedule_type == "monthly_weekday":
+            return (
+                nominal.weekday() == VALID_WEEKDAYS.get(reminder.day_of_week)
+                and (nominal.day - 1) // 7 + 1 == reminder.month_week_number
+            )
+        return schedule_type == "yearly_date" and (nominal.month, nominal.day) == (
+            anchor_wall.month,
+            anchor_wall.day,
+        )
+
+    nominal_time = anchor_wall.time()
+    if schedule_type not in {"once", "every_days", "every_week"}:
+        nominal_time = nominal_time.replace(second=0, microsecond=0)
+    local_date = target.astimezone(zone).date()
+    groups: dict[datetime, tuple[datetime, set[datetime]]] = {}
+    # Offsets are bounded by 24h; include nearby skipped/repeated local dates,
+    # rather than assuming that an old UTC key has the same local date.
+    for day_offset in range(-3, 4):
+        try:
+            nominal = datetime.combine(
+                local_date + timedelta(days=day_offset), nominal_time
+            )
+            if not is_occurrence(nominal):
+                continue
+            canonical = resolve_local_datetime(nominal, zone).astimezone(
+                datetime_timezone.utc
+            )
+            if schedule_type == "once":
+                legacy = {anchor_utc}
+            elif schedule_type in {"every_days", "every_week"}:
+                legacy = {anchor_utc + (nominal - anchor_wall)}
+            else:
+                first = nominal.replace(tzinfo=zone, fold=0).astimezone(
+                    datetime_timezone.utc
+                )
+                legacy = {first}
+                second = nominal.replace(tzinfo=zone, fold=1).astimezone(
+                    datetime_timezone.utc
+                )
+                if second.astimezone(zone).replace(tzinfo=None) == nominal:
+                    legacy.add(second)
+            groups[nominal] = (
+                canonical,
+                {canonical} | {value for value in legacy if value >= anchor_utc},
+            )
+        except OverflowError:
+            continue
+
+    exact_canonical = {
+        nominal for nominal, (canonical, _) in groups.items() if canonical == target
+    }
+    equivalents: set[datetime] = set()
+    for nominal, (canonical, values) in groups.items():
+        if target not in values or (exact_canonical and nominal not in exact_canonical):
+            continue
+        for value in values:
+            # A historical whole-day offset jump can make an old key identical
+            # to a DIFFERENT new occurrence. Without generation metadata it is
+            # ambiguous: preserve the exact key instead of merging events.
+            if any(
+                other_canonical == value and other_canonical != canonical
+                for other_canonical, _ in groups.values()
+            ):
+                continue
+            equivalents.add(value)
+    return tuple(sorted(equivalents - {target}))
 
 
 def parse_time(time_text: str):

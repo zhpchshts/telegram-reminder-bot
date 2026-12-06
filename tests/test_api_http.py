@@ -12,6 +12,7 @@ from starlette.datastructures import State
 
 from app import api as api_module
 from app import api_auth as api_auth_module
+from app import database as database_module
 from app.api import app
 from app.api_auth import TMA_INIT_DATA_HEADER
 from app.constants import REMINDER_KIND_TEXT
@@ -1202,6 +1203,68 @@ def test_update_tma_timezone_endpoint_accepts_valid_tma_init_data(
         "chat_id": 100,
         "timezone_name": "Europe/Moscow",
     }
+
+
+@pytest.mark.parametrize(
+    ("timezone_name", "expected_status"),
+    [("Europe/Moscow", 200), ("Invalid/Timezone", 400)],
+)
+def test_update_tma_timezone_preserves_reminders_through_real_database(
+    authenticated_client: TestClient,
+    timezone_name: str,
+    expected_status: int,
+) -> None:
+    database_module.init_db()
+    database_module.set_chat_timezone(100, "Asia/Yekaterinburg")
+    database_module.set_chat_timezone(200, "UTC")
+    for chat_id in (100, 200):
+        database_module.create_reminder_in_db(
+            chat_id=chat_id,
+            reminder_text=f"Сохранить расписание чата {chat_id}",
+            schedule_type="every_days",
+            interval_days=3,
+            start_at=datetime.fromisoformat("2099-06-08T12:12:00+05:00"),
+            timezone="Asia/Yekaterinburg",
+        )
+    with database_module.get_connection() as connection:
+        reminders_before = [
+            dict(row)
+            for row in connection.execute("SELECT * FROM reminders ORDER BY id")
+        ]
+        settings_before = {
+            row["chat_id"]: dict(row)
+            for row in connection.execute("SELECT * FROM chat_settings")
+        }
+
+    response = authenticated_client.put(
+        "/api/tma/timezone",
+        headers={
+            TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100),
+        },
+        json={"timezone_name": timezone_name},
+    )
+
+    assert response.status_code == expected_status
+    with database_module.get_connection() as connection:
+        reminders_after = [
+            dict(row)
+            for row in connection.execute("SELECT * FROM reminders ORDER BY id")
+        ]
+        settings_after = {
+            row["chat_id"]: dict(row)
+            for row in connection.execute("SELECT * FROM chat_settings")
+        }
+    assert reminders_after == reminders_before
+    assert settings_after[200] == settings_before[200]
+    if expected_status == 200:
+        assert response.json() == {
+            "chat_id": 100,
+            "timezone_name": "Europe/Moscow",
+        }
+        assert settings_after[100]["timezone"] == "Europe/Moscow"
+    else:
+        assert response.json() == {"detail": "Invalid timezone name."}
+        assert settings_after == settings_before
 
 
 def test_delete_tma_reminder_endpoint_accepts_valid_tma_init_data(

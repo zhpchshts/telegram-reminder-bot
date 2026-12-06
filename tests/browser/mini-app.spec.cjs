@@ -142,6 +142,42 @@ test('create, preview, edit and delete through visible controls without SDK', as
   expect(observed.every((request) => request.cache === 'no-store')).toBe(true);
 });
 
+for (const kind of ['text', 'weather']) {
+  for (const autoDelete of [true, false]) {
+    test(`editing only ${kind} content preserves auto-delete ${autoDelete}`, async ({ page, fixture }) => {
+      const originalText = kind === 'weather' ? 'Пермь' : 'Полить тестовый цветок';
+      const updatedText = kind === 'weather' ? 'Пермь; Омск' : 'Полить цветок вечером';
+      fixture.store.reset({ reminders: [reminder({
+        reminder_kind: kind, reminder_text: originalText, delete_after_two_days: autoDelete,
+      })] });
+      await openApp(page, fixture);
+      await expect(content(page)).toContainText(originalText);
+      await expect(card(page).locator('.reminder-auto-delete')).toHaveCount(autoDelete ? 1 : 0);
+      await content(page).click();
+      const toggle = page.locator('#delete-after-two-days');
+      await expect(toggle).toBeChecked({ checked: autoDelete });
+      await page.locator('#reminder-text').fill(updatedText);
+      await page.locator('#save-button').click();
+      await expect(content(page)).toContainText(updatedText);
+      const updates = requests(fixture, 'PUT', '/api/tma/reminders/1');
+      expect(updates).toHaveLength(1);
+      expect(updates[0].body).toMatchObject({
+        reminder_kind: kind, reminder_text: updatedText,
+        delete_after_two_days: autoDelete, expected_revision: 1,
+      });
+      expect(fixture.store.reminders).toHaveLength(1);
+      expect(fixture.store.reminders[0]).toMatchObject({
+        id: 1, reminder_kind: kind, reminder_text: updatedText,
+        delete_after_two_days: autoDelete, revision: 2,
+      });
+      await expect(card(page).locator('.reminder-auto-delete')).toHaveCount(autoDelete ? 1 : 0);
+      await content(page).click();
+      await expect(page.locator('#reminder-text')).toHaveValue(updatedText);
+      await expect(toggle).toBeChecked({ checked: autoDelete });
+    });
+  }
+}
+
 test('weather and completion options are exclusive and preview matches saved payload', async ({ page, fixture }) => {
   await openApp(page, fixture);
   await createDraft(page);
@@ -370,6 +406,53 @@ test('expired launch link explains getting a fresh button in the required chat',
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(await page.evaluate(() => typeof window.Telegram)).toBe('undefined');
   expect(fixture.store.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(0);
+});
+
+test('bootstrap 403 explains the required chat without exposing backend details', async ({ page, fixture }) => {
+  const backendDetail = 'Synthetic backend diagnostic: signed chat differs from launch context.';
+  fixture.store.queueFault('GET', '/api/tma/bootstrap', { status: 403, body: { detail: backendDetail } });
+  await page.goto(appUrl(fixture));
+  await expect(page.locator('#fatal-error-screen')).toBeVisible();
+  const message = page.locator('#fatal-error-message');
+  await expect(message).toContainText('другого чата');
+  await expect(message).toContainText('Открой Незабудку заново');
+  await expect(message).toContainText('в нужном Telegram-чате');
+  expect(await page.locator('body').innerText()).not.toContain(backendDetail);
+  await expect(page.locator('#list-screen')).toBeHidden();
+  expect(await page.evaluate(() => typeof window.Telegram)).toBe('undefined');
+  expect(requests(fixture, 'GET', '/api/tma/bootstrap')).toHaveLength(1);
+  expect(fixture.store.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(0);
+});
+
+test('create 403 preserves the draft and explains the required chat without an automatic retry', async ({ page, fixture }) => {
+  await page.clock.install();
+  await openApp(page, fixture);
+  const text = 'Черновик для нужного Telegram-чата';
+  await createDraft(page, text);
+  await page.locator('#schedule-type').selectOption('every_days');
+  await page.locator('#interval-days').fill('3');
+  await page.locator('#delete-after-two-days').check();
+  const backendDetail = 'Synthetic backend diagnostic: signed chat differs from launch context.';
+  fixture.store.queueFault('POST', '/api/tma/reminders', { status: 403, body: { detail: backendDetail } });
+  await page.locator('#save-button').click();
+  const message = page.locator('#form-status');
+  await expect(message).toContainText('другого чата');
+  await expect(message).toContainText('Открой Незабудку заново');
+  await expect(message).toContainText('в нужном Telegram-чате');
+  expect(await page.locator('body').innerText()).not.toContain(backendDetail);
+  await expect(page.locator('#save-button')).toBeEnabled();
+  // Advance any scheduled retry without a real-time sleep or another user action.
+  await page.clock.fastForward(60_000);
+  await expect(page.locator('#form-screen')).toBeVisible();
+  await expect(page.locator('#reminder-text')).toHaveValue(text);
+  await expect(page.locator('#start-date')).toHaveValue('2035-05-20');
+  await expect(page.locator('#start-time')).toHaveValue('12:00');
+  await expect(page.locator('#schedule-type')).toHaveValue('every_days');
+  await expect(page.locator('#interval-days')).toHaveValue('3');
+  await expect(page.locator('#delete-after-two-days')).toBeChecked();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(1);
+  expect(fixture.store.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(1);
+  expect(fixture.store.reminders).toHaveLength(0);
 });
 
 test('timezone field locks while pending and error leaves its draft available', async ({ page, fixture }) => {

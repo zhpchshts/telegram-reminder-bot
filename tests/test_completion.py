@@ -75,7 +75,13 @@ class FakeBot:
         return True
 
 
-def prepare_database(monkeypatch, tmp_path, *, delete_after_two_days=False) -> int:
+def prepare_database(
+    monkeypatch,
+    tmp_path,
+    *,
+    delete_after_two_days=False,
+    repeat_interval_minutes=60,
+) -> int:
     monkeypatch.setattr(database_module, "DB_PATH", tmp_path / "completion.db")
     database_module.init_db()
     return create_reminder_in_db(
@@ -87,7 +93,7 @@ def prepare_database(monkeypatch, tmp_path, *, delete_after_two_days=False) -> i
         timezone="UTC",
         delete_after_two_days=delete_after_two_days,
         requires_completion=True,
-        repeat_interval_minutes=60,
+        repeat_interval_minutes=repeat_interval_minutes,
     )
 
 
@@ -1912,35 +1918,95 @@ def test_final_rendered_text_limit_is_checked_before_send(
     assert bot.sent == []
 
 
-def test_due_worker_replaces_message_then_deletes_previous(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    ("repeat_interval_minutes", "first_repeat_at", "second_repeat_at"),
+    [
+        (15, "2026-07-18T12:15:00+00:00", "2026-07-18T12:30:00+00:00"),
+        (30, "2026-07-18T12:30:00+00:00", "2026-07-18T13:00:00+00:00"),
+        (60, "2026-07-18T13:00:00+00:00", "2026-07-18T14:00:00+00:00"),
+        (120, "2026-07-18T14:00:00+00:00", "2026-07-18T16:00:00+00:00"),
+        (240, "2026-07-18T16:00:00+00:00", "2026-07-18T20:00:00+00:00"),
+        (480, "2026-07-18T20:00:00+00:00", "2026-07-19T04:00:00+00:00"),
+        (720, "2026-07-19T00:00:00+00:00", "2026-07-19T12:00:00+00:00"),
+        (1440, "2026-07-19T12:00:00+00:00", "2026-07-20T12:00:00+00:00"),
+    ],
+    ids=["15m", "30m", "1h", "2h", "4h", "8h", "12h", "24h"],
+)
+def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
+    monkeypatch, tmp_path, repeat_interval_minutes, first_repeat_at, second_repeat_at
 ) -> None:
-    reminder_id = prepare_database(monkeypatch, tmp_path)
+    class Clock(datetime):
+        current = datetime(2026, 7, 18, 12, 0, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return cls.current.replace(tzinfo=None)
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(completion_service_module, "datetime", Clock)
+    monkeypatch.setattr(database_module, "datetime", Clock)
+    reminder_id = prepare_database(
+        monkeypatch, tmp_path, repeat_interval_minutes=repeat_interval_minutes
+    )
     reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
     bot = FakeBot()
+    bot.sent_at = Clock.current
+
+    def run_worker_at(now):
+        Clock.current = now
+        bot.sent_at = now
+        asyncio.run(process_due_completion_occurrences(bot))
+
+    def get_message_and_next_repeat():
+        with database_module.get_connection() as connection:
+            return tuple(
+                connection.execute(
+                    """
+                    SELECT current_message_id, next_repeat_at_utc
+                    FROM reminder_completion_occurrences
+                    """
+                ).fetchone()
+            )
+
     asyncio.run(
         deliver_completion_occurrence(
             bot,
             reminder,
-            datetime(2026, 7, 18, 8, 0, tzinfo=UTC),
+            Clock.current,
             "Проверить релиз",
         )
     )
-    with database_module.get_connection() as connection:
-        connection.execute(
-            "UPDATE reminder_completion_occurrences SET next_repeat_at_utc = ?",
-            ("2000-01-01T00:00:00+00:00",),
-        )
+    assert get_message_and_next_repeat() == (10, first_repeat_at)
 
-    asyncio.run(process_due_completion_occurrences(bot))
+    first_due = datetime.fromisoformat(first_repeat_at)
+    run_worker_at(first_due - timedelta(seconds=1))
+    assert len(bot.sent) == 1
+    assert bot.deleted == []
+    assert get_message_and_next_repeat() == (10, first_repeat_at)
 
+    run_worker_at(first_due)
     assert len(bot.sent) == 2
     assert bot.deleted == [{"chat_id": 100, "message_id": 10}]
-    with database_module.get_connection() as connection:
-        message_id = connection.execute(
-            "SELECT current_message_id FROM reminder_completion_occurrences"
-        ).fetchone()[0]
-    assert message_id == 11
+    assert get_message_and_next_repeat() == (11, second_repeat_at)
+
+    second_due = datetime.fromisoformat(second_repeat_at)
+    run_worker_at(second_due - timedelta(seconds=1))
+    assert len(bot.sent) == 2
+    assert bot.deleted == [{"chat_id": 100, "message_id": 10}]
+    assert get_message_and_next_repeat() == (11, second_repeat_at)
+
+    run_worker_at(second_due)
+    assert len(bot.sent) == 3
+    assert bot.deleted == [
+        {"chat_id": 100, "message_id": 10},
+        {"chat_id": 100, "message_id": 11},
+    ]
+    assert get_message_and_next_repeat()[0] == 12
+
+    run_worker_at(second_due)
+    assert len(bot.sent) == 3
+    assert len(bot.deleted) == 2
 
 
 def test_one_failed_occurrence_does_not_stop_worker_batch(

@@ -1530,6 +1530,59 @@ def test_set_chat_timezone_updates_existing_setting(monkeypatch, tmp_path) -> No
     assert database.get_chat_timezone(100) == "Europe/Moscow"
 
 
+@pytest.mark.parametrize("previous_timezone", [None, "Asia/Yekaterinburg"])
+def test_set_chat_timezone_preserves_existing_reminders(
+    monkeypatch, tmp_path, previous_timezone
+) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    if previous_timezone is not None:
+        database.set_chat_timezone(100, previous_timezone)
+    database.set_chat_timezone(200, "UTC")
+
+    for chat_id, reminder_timezone, status, start_at in [
+        (100, "Asia/Yekaterinburg", "active", "2099-06-08T12:12:00+05:00"),
+        (100, "UTC", "active", "2099-06-08T12:12:00+00:00"),
+        (100, "Asia/Yekaterinburg", "sent", "2026-06-08T12:12:00+05:00"),
+        (200, "Asia/Yekaterinburg", "active", "2099-06-08T12:12:00+05:00"),
+    ]:
+        reminder_id = database.create_reminder_in_db(
+            chat_id=chat_id,
+            reminder_text=f"Сохранить настройки: {chat_id}, {reminder_timezone}, {status}",
+            schedule_type="once",
+            start_at=datetime.fromisoformat(start_at),
+            timezone=reminder_timezone,
+        )
+        if status != "active":
+            database.set_reminder_status(reminder_id, status)
+
+    with database.get_connection() as connection:
+        reminders_before = [
+            dict(row)
+            for row in connection.execute("SELECT * FROM reminders ORDER BY id")
+        ]
+        other_chat_before = dict(
+            connection.execute(
+                "SELECT * FROM chat_settings WHERE chat_id = 200"
+            ).fetchone()
+        )
+
+    database.set_chat_timezone(100, "Europe/Moscow")
+
+    assert database.get_chat_timezone(100) == "Europe/Moscow"
+    with database.get_connection() as connection:
+        reminders_after = [
+            dict(row)
+            for row in connection.execute("SELECT * FROM reminders ORDER BY id")
+        ]
+        other_chat_after = dict(
+            connection.execute(
+                "SELECT * FROM chat_settings WHERE chat_id = 200"
+            ).fetchone()
+        )
+    assert reminders_after == reminders_before
+    assert other_chat_after == other_chat_before
+
+
 def test_chat_timezones_are_isolated(monkeypatch, tmp_path) -> None:
     use_test_db(monkeypatch, tmp_path)
 

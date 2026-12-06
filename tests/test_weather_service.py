@@ -697,17 +697,63 @@ def test_get_daily_forecast_index_rejects_missing_target_date() -> None:
     assert captured.value.retryable is True
 
 
-def test_format_location_forecast_uses_tomorrow_daily_data_after_21() -> None:
+@pytest.mark.parametrize(
+    (
+        "location_timezone",
+        "target_time",
+        "forecast_time",
+        "expected_day",
+        "expected_precipitation",
+    ),
+    [
+        (
+            "Asia/Yekaterinburg",
+            "2026-07-07T15:59:59+00:00",
+            "2026-07-07T20:56",
+            "Днём до 24°.",
+            "Осадки: вечером — до 55%, ночью — до 70%.",
+        ),
+        (
+            "Asia/Yekaterinburg",
+            "2026-07-07T16:00:00+00:00",
+            "2026-07-07T20:56",
+            "Завтра днём до 20°.",
+            "Осадки: ночью — до 70%, утром — до 40%.",
+        ),
+        (
+            "Asia/Yekaterinburg",
+            "2026-07-07T16:00:01+00:00",
+            "2026-07-07T20:56",
+            "Завтра днём до 20°.",
+            "Осадки: ночью — до 70%, утром — до 40%.",
+        ),
+        (
+            "Europe/Moscow",
+            "2026-07-07T16:00:00+00:00",
+            "2026-07-07T18:56",
+            "Днём до 24°.",
+            "Осадки: вечером — до 99%, ночью — до 70%.",
+        ),
+        (
+            "Europe/Moscow",
+            "2026-07-07T18:00:00+00:00",
+            "2026-07-07T20:56",
+            "Завтра днём до 20°.",
+            "Осадки: ночью — до 70%, утром — до 40%.",
+        ),
+    ],
+    ids=["ekb-before-21", "ekb-at-21", "ekb-after-21", "moscow-at-19", "moscow-at-21"],
+)
+def test_format_location_forecast_switches_day_at_21_in_each_location_timezone(
+    location_timezone, target_time, forecast_time, expected_day, expected_precipitation
+) -> None:
     result = weather_service.format_location_forecast(
+        {"name": "Тестовый город"},
         {
-            "name": "Екатеринбург",
-            "admin1": "Свердловская область",
-        },
-        {
-            "timezone": "Asia/Yekaterinburg",
+            "timezone": location_timezone,
             "current": {
                 "temperature_2m": 18.4,
-                "time": "2026-07-07T20:56",
+                "time": forecast_time,
                 "weather_code": 0,
             },
             "daily": {
@@ -720,6 +766,10 @@ def test_format_location_forecast_uses_tomorrow_daily_data_after_21() -> None:
             },
             "hourly": {
                 "time": [
+                    "2026-07-07T19:00",
+                    "2026-07-07T20:00",
+                    "2026-07-07T21:00",
+                    "2026-07-07T23:00",
                     "2026-07-08T00:00",
                     "2026-07-08T02:00",
                     "2026-07-08T05:00",
@@ -727,11 +777,11 @@ def test_format_location_forecast_uses_tomorrow_daily_data_after_21() -> None:
                     "2026-07-08T07:00",
                     "2026-07-08T11:00",
                 ],
-                "precipitation_probability": [20, 70, 50, 10, 40, 30],
+                "precipitation_probability": [35, 99, 30, 55, 20, 70, 50, 10, 40, 30],
             },
         },
-        target_time_utc=datetime(2026, 7, 7, 16, 0, tzinfo=timezone.utc),
+        target_time_utc=datetime.fromisoformat(target_time),
     )
 
-    assert "Сейчас 18°, ясно. Завтра днём до 20°." in result
-    assert result.endswith("Осадки: ночью — до 70%, утром — до 40%.")
+    assert f"Сейчас 18°, ясно. {expected_day}" in result
+    assert result.endswith(expected_precipitation)

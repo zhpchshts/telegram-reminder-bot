@@ -49,18 +49,17 @@ def test_telegram_init_data_matches_fixed_signature() -> None:
     assert result.user == {"id": 123}
 
 
-@pytest.mark.parametrize("age_seconds", [86_399, 86_400, 86_401])
-def test_telegram_init_data_default_lifetime_is_one_day(age_seconds: int) -> None:
+def test_telegram_init_data_default_lifetime_is_one_day_despite_activity() -> None:
     init_data = urlencode(SIGNED_INIT_DATA_FIELDS)
-    now = 1_700_000_000 + age_seconds
+    for age_seconds in (0, 43_200, 86_399, 86_400):
+        result = validate_telegram_init_data(
+            init_data, bot_token=BOT_TOKEN, now=1_700_000_000 + age_seconds
+        )
+        assert result.auth_date == 1_700_000_000
+        assert result.user == {"id": 123}
 
-    if age_seconds > 86_400:
-        with pytest.raises(TelegramInitDataError, match="init_data is expired"):
-            validate_telegram_init_data(init_data, bot_token=BOT_TOKEN, now=now)
-    else:
-        assert validate_telegram_init_data(
-            init_data, bot_token=BOT_TOKEN, now=now
-        ).user == {"id": 123}
+    with pytest.raises(TelegramInitDataError, match="init_data is expired"):
+        validate_telegram_init_data(init_data, bot_token=BOT_TOKEN, now=1_700_086_401)
 
 
 @pytest.mark.parametrize("field_name", ["user", "chat"])

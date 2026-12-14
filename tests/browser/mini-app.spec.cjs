@@ -560,6 +560,26 @@ test('invalid timezone preserves previous setting and existing reminder timezone
   await expect(page.locator('#timezone-name')).toHaveValue('Asia/Yekaterinburg');
 });
 
+test('back arrow is centered on the settings and reminder screens', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  for (const opener of ['#settings-button', '#create-reminder-button']) {
+    await page.locator(opener).click();
+    const back = page.getByRole('button', { name: 'Вернуться к списку напоминаний' });
+    const offset = await back.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      const icon = button.firstElementChild.getBoundingClientRect();
+      return {
+        x: (icon.left + icon.right - box.left - box.right) / 2,
+        y: (icon.top + icon.bottom - box.top - box.bottom) / 2,
+      };
+    });
+    expect(Math.abs(offset.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(offset.y)).toBeLessThanOrEqual(0.5);
+    await back.click();
+    await expect(page.locator('#list-screen')).toBeVisible();
+  }
+});
+
 test('320px screen keeps long text, actions and modal within viewport', async ({ page, fixture }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 640 });
   fixture.store.reset({ reminders: [reminder({ reminder_text: 'ДлинноеСлово'.repeat(100) })] });

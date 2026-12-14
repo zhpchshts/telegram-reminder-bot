@@ -729,7 +729,10 @@ async def deliver_reminder_occurrence(
         message_prefix=message_prefix,
     )
     final_status = "sent" if reminder.schedule_type == "once" else None
-    mark_kwargs = {"final_status": final_status}
+    mark_kwargs = {
+        "final_status": final_status,
+        "sent_at": get_message_sent_at_utc(sent_message),
+    }
     if expected_revision is not None:
         mark_kwargs["expected_revision"] = expected_revision
     handled = await asyncio.to_thread(

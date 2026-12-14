@@ -207,6 +207,7 @@ def test_activation_and_watermark_are_committed_together(monkeypatch, tmp_path) 
     assert occurrence["next_repeat_at_utc"] == "2026-07-18T10:01:00+00:00"
     assert occurrence["delivery_claim_token"] is None
     assert reminder["last_handled_scheduled_for_utc"] == "2026-07-18T08:00:00+00:00"
+    assert reminder["last_sent_at_utc"] == "2026-07-18T09:01:00+00:00"
     assert (
         build_reminder_read_data(
             get_active_reminder_from_db(reminder_id)
@@ -327,6 +328,9 @@ def test_fast_callback_completes_pending_and_invalidates_claim(
 
     assert completed["outcome"] == "completed"
     assert stale_activation["outcome"] == "completed_same"
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
+        "2026-07-18T09:00:00+00:00"
+    )
     with database_module.get_connection() as connection:
         occurrence = connection.execute(
             "SELECT * FROM reminder_completion_occurrences"
@@ -791,8 +795,9 @@ def test_terminal_failure_finalizes_one_time_reminder_as_missed(
     assert recovery["outcome"] == "inactive"
 
 
+@pytest.mark.parametrize("sent_at", ["2026-07-18T09:00:00+00:00", None])
 def test_pending_with_message_id_is_recovered_without_resending(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, sent_at
 ) -> None:
     reminder_id = prepare_database(monkeypatch, tmp_path)
     claim = claim_occurrence(reminder_id)
@@ -800,11 +805,10 @@ def test_pending_with_message_id_is_recovered_without_resending(
         connection.execute(
             """
             UPDATE reminder_completion_occurrences
-            SET current_message_id = 55,
-                current_message_sent_at_utc = '2026-07-18T09:00:00+00:00'
+            SET current_message_id = 55, current_message_sent_at_utc = ?
             WHERE id = ?
             """,
-            (claim["occurrence_id"],),
+            (sent_at, claim["occurrence_id"]),
         )
     reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
     bot = FakeBot()
@@ -830,6 +834,7 @@ def test_pending_with_message_id_is_recovered_without_resending(
         ).fetchone()[0]
     assert tuple(occurrence) == ("active", 55)
     assert watermark == "2026-07-18T08:00:00+00:00"
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == sent_at
 
 
 def test_update_atomically_cancels_live_occurrence(monkeypatch, tmp_path) -> None:
@@ -1259,13 +1264,15 @@ def test_completion_with_auto_delete_sends_final_and_queues_both_messages(
             == 0
         )
 
+    reminder_sent_at = bot.sent_at
+    bot.sent_at += timedelta(minutes=5)
     result = asyncio.run(
         process_completion_callback(
             bot,
             occurrence_id=1,
             chat_id=100,
             callback_message_id=10,
-            callback_message_sent_at=bot.sent_at,
+            callback_message_sent_at=reminder_sent_at,
             user_id=200,
             display_name="Участник",
         )
@@ -1292,7 +1299,10 @@ def test_completion_with_auto_delete_sends_final_and_queues_both_messages(
     assert occurrence["completion_delivery_status"] == "sent"
     assert occurrence["completion_message_id"] == 11
     assert [row["message_id"] for row in queued] == [10, 11]
-    assert queued[0]["sent_at_utc"] == bot.sent_at.isoformat(timespec="seconds")
+    assert queued[0]["sent_at_utc"] == reminder_sent_at.isoformat(timespec="seconds")
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
+        reminder_sent_at.isoformat(timespec="seconds")
+    )
     assert datetime.fromisoformat(queued[0]["delete_at_utc"]) > datetime.fromisoformat(
         queued[0]["sent_at_utc"]
     )
@@ -1714,6 +1724,73 @@ def test_old_callback_copy_and_current_message_are_both_queued(
     assert [row["message_id"] for row in queued] == [40, 50, 60]
     assert queued[0]["sent_at_utc"] == "2026-07-18T08:30:00+00:00"
     assert queued[1]["sent_at_utc"] == "2026-07-18T09:00:00+00:00"
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
+        "2026-07-18T09:00:00+00:00"
+    )
+
+
+@pytest.mark.parametrize("is_repeat", [False, True], ids=["initial", "repeat"])
+@pytest.mark.parametrize("edited", [False, True], ids=["current", "edited"])
+def test_forwarded_callback_before_send_commit_keeps_actual_telegram_send_time(
+    monkeypatch, tmp_path, is_repeat, edited
+) -> None:
+    reminder_id = prepare_database(monkeypatch, tmp_path)
+    occurrence_id = claim_occurrence(reminder_id)["occurrence_id"]
+    first_sent = datetime(2026, 7, 18, 9, 0, tzinfo=UTC)
+    if is_repeat:
+        activate_claimed_completion_occurrence(
+            occurrence_id=occurrence_id,
+            claim_token="claim-1",
+            message_id=50,
+            sent_at=first_sent,
+        )
+    sent_at = first_sent + timedelta(hours=1)
+    forwarded_at = sent_at + timedelta(seconds=10)
+    result = complete_completion_occurrence(
+        occurrence_id=occurrence_id,
+        chat_id=100,
+        callback_message_id=70,
+        callback_message_sent_at=forwarded_at,
+        user_id=200,
+        display_name="Участник",
+        completed_at=forwarded_at + timedelta(seconds=1),
+    )
+    assert result["outcome"] == "completed"
+    previous = first_sent.isoformat() if is_repeat else None
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == previous
+    if edited:
+        assert update_reminder_in_db(
+            reminder_id=reminder_id,
+            chat_id=100,
+            reminder_text="Новый текст",
+            schedule_type="every_days",
+            start_at=first_sent,
+            interval_days=1,
+            requires_completion=True,
+            repeat_interval_minutes=60,
+            timezone="UTC",
+            expected_revision=1,
+        )
+
+    if is_repeat:
+        assert not database_module.replace_active_completion_message(
+            occurrence_id=occurrence_id,
+            expected_message_id=50,
+            new_message_id=60,
+            sent_at=sent_at,
+            next_repeat_at=sent_at + timedelta(hours=1),
+        )
+    else:
+        activation = activate_claimed_completion_occurrence(
+            occurrence_id=occurrence_id,
+            claim_token="claim-1",
+            message_id=60,
+            sent_at=sent_at,
+        )
+        assert activation["outcome"] == "completed_other"
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
+        previous if edited else sent_at.isoformat()
+    )
 
 
 @pytest.mark.parametrize("operation", ["update", "delete"])
@@ -2493,6 +2570,9 @@ def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
     assert len(bot.sent) == 2
     assert bot.deleted == [{"chat_id": 100, "message_id": 10}]
     assert get_message_and_next_repeat() == (11, second_repeat_at)
+    assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
+        first_due.isoformat()
+    )
 
     second_due = datetime.fromisoformat(second_repeat_at)
     run_worker_at(second_due - timedelta(seconds=1))

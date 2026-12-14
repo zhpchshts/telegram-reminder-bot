@@ -1080,6 +1080,7 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   line-height: 1.4;
 }
 
+.reminder-last-sent,
 .reminder-period,
 .reminder-auto-delete {
   color: var(--muted);

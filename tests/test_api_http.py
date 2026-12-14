@@ -675,6 +675,43 @@ def test_get_tma_reminders_endpoint_accepts_valid_tma_init_data(
     ]
 
 
+@pytest.mark.parametrize(
+    ("stored_sent_at", "expected_sent_at"),
+    [(None, None), ("2026-07-02T10:04:00+05:00", "2026-07-02T05:04:00Z")],
+)
+def test_reminder_lists_expose_only_recorded_send_time(
+    authenticated_client: TestClient,
+    stored_sent_at: str | None,
+    expected_sent_at: str | None,
+) -> None:
+    database_module.init_db()
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Заказать воду",
+        schedule_type="every_days",
+        interval_days=1,
+        start_at=datetime.fromisoformat("2026-07-01T10:00:00+05:00"),
+        timezone="Asia/Yekaterinburg",
+    )
+    with database_module.get_connection() as connection:
+        connection.execute(
+            """UPDATE reminders
+               SET last_sent_at_utc = ?, last_handled_scheduled_for_utc = ?
+               WHERE id = ?""",
+            (stored_sent_at, "2026-07-02T05:00:00+00:00", reminder_id),
+        )
+
+    headers = {TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)}
+    listing = authenticated_client.get("/api/tma/reminders", headers=headers)
+    bootstrap = authenticated_client.get("/api/tma/bootstrap", headers=headers)
+
+    assert listing.status_code == bootstrap.status_code == 200
+    [reminder] = listing.json()
+    assert reminder["id"] == reminder_id
+    assert reminder.get("last_sent_at") == expected_sent_at
+    assert bootstrap.json()["active_reminders"] == [reminder]
+
+
 def test_create_tma_reminder_endpoint_accepts_valid_tma_init_data(
     authenticated_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -745,6 +782,7 @@ def test_create_tma_reminder_endpoint_accepts_valid_tma_init_data(
     assert response_json["delete_after_two_days"] is True
     assert response_json["requires_completion"] is True
     assert response_json["repeat_interval_minutes"] == 60
+    assert response_json.get("last_sent_at") is None
     assert response_json["schedule_type"] == "every_days"
     assert response_json["start_at"].startswith("2099-06-10T12:12:00")
     assert response_json["timezone_name"] == "Asia/Yekaterinburg"
@@ -868,6 +906,7 @@ def test_idempotent_create_response_uses_current_stored_revision(
         start_at=datetime(2099, 6, 11, 12, 12),
         timezone_name="Asia/Yekaterinburg",
         delivery_tracking_started_at_utc=TEST_DELIVERY_TRACKING_STARTED_AT,
+        last_sent_at_utc=datetime.fromisoformat("2099-06-11T07:12:03+00:00"),
         interval_days=2,
         revision=3,
     )
@@ -894,6 +933,7 @@ def test_idempotent_create_response_uses_current_stored_revision(
     assert response.status_code == 201
     assert response.json()["reminder_text"] == "Изменено после создания"
     assert response.json()["revision"] == 3
+    assert response.json()["last_sent_at"] == "2099-06-11T07:12:03Z"
 
 
 def test_create_tma_reminder_rejects_reused_key_for_different_payload(

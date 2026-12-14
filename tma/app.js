@@ -1769,10 +1769,10 @@ function createReminderCard(reminder) {
 
   const nextRun = document.createElement("span");
   nextRun.className = "reminder-next-run";
+  const timezoneName = reminder.timezone_name || state.context?.timezone_name;
   if (reminder.schedule_type === "once" && reminder.awaiting_completion) {
     nextRun.textContent = "Ожидает выполнения";
   } else if (reminder.next_run_at) {
-    const timezoneName = reminder.timezone_name || state.context?.timezone_name;
     nextRun.textContent = `Следующее: ${formatDateTimeWithConditionalTimezone(
       reminder.next_run_at,
       timezoneName,
@@ -1810,7 +1810,23 @@ function createReminderCard(reminder) {
     );
   }
 
-  contentButton.append(title, nextRun, period);
+  contentButton.append(title, nextRun);
+  if (reminder.last_sent_at) {
+    const lastSent = createTextElement(
+      "time",
+      "reminder-last-sent",
+      `Последняя отправка: ${formatDateTimeWithConditionalTimezone(
+        reminder.last_sent_at,
+        timezoneName,
+        formatRecentDateTime,
+      )}`,
+    );
+    lastSent.dateTime = reminder.last_sent_at;
+    lastSent.id = `reminder-last-sent-${reminder.id}`;
+    contentButton.setAttribute("aria-describedby", lastSent.id);
+    contentButton.append(lastSent);
+  }
+  contentButton.append(period);
   if (reminder.next_run_notice) {
     contentButton.append(
       createTextElement("span", "reminder-next-run", reminder.next_run_notice),
@@ -2719,8 +2735,12 @@ async function deleteReminder(reminder, invoker) {
   }
 }
 
-function formatDateTimeWithConditionalTimezone(value, timezoneName) {
-  const formatted = formatDateTime(value, timezoneName);
+function formatDateTimeWithConditionalTimezone(
+  value,
+  timezoneName,
+  format = formatDateTime,
+) {
+  const formatted = format(value, timezoneName);
 
   if (shouldShowTimezoneSuffix(timezoneName)) {
     return `${formatted} · ${timezoneName}`;
@@ -2758,6 +2778,20 @@ function formatDateTime(value, timezoneName) {
   }
 
   return new Intl.DateTimeFormat("ru-RU", options).format(date);
+}
+
+function formatRecentDateTime(value, timezoneName) {
+  const [sentDay, time] = toDateTimeLocalValue(value, timezoneName).split("T");
+  const [today] = toDateTimeLocalValue(new Date(), timezoneName).split("T");
+  // Compare local calendar dates, including days shortened or extended by DST.
+  const daysAgo = (Date.parse(today) - Date.parse(sentDay)) / 86_400_000;
+  if (daysAgo === 0) {
+    return `сегодня в ${time}`;
+  }
+  if (daysAgo === 1) {
+    return `вчера в ${time}`;
+  }
+  return formatDateTime(value, timezoneName);
 }
 
 function toDateTimeLocalValue(value, timezoneName) {

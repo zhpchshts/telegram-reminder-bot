@@ -127,6 +127,7 @@ REMINDER_COLUMNS = """
     revision,
     delivery_tracking_started_at_utc,
     last_handled_scheduled_for_utc,
+    last_sent_at_utc,
     EXISTS (
         SELECT 1
         FROM reminder_completion_occurrences AS completion_occurrence
@@ -155,6 +156,7 @@ SCHEMA_MIGRATIONS = {
     "revision": "revision INTEGER NOT NULL DEFAULT 1",
     "delivery_tracking_started_at_utc": "delivery_tracking_started_at_utc TEXT",
     "last_handled_scheduled_for_utc": "last_handled_scheduled_for_utc TEXT",
+    "last_sent_at_utc": "last_sent_at_utc TEXT",
     "client_request_id": "client_request_id TEXT",
     "client_request_hash": "client_request_hash TEXT",
     "client_request_status": "client_request_status TEXT",

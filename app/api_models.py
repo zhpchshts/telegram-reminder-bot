@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 
 from app.constants import (
     COMPLETION_REMINDER_TEXT_MAX_LENGTH,
@@ -34,6 +34,7 @@ class ReminderResponse(BaseModel):
     requires_completion: bool = False
     repeat_interval_minutes: int | None = None
     awaiting_completion: bool = False
+    last_sent_at: AwareDatetime | None = None
     schedule_type: str
     start_at: datetime
     next_run_at: datetime | None = None
@@ -270,6 +271,9 @@ def build_reminder_response(
         "month_day": reminder.month_day,
         "revision": reminder.revision,
     }
+
+    if reminder.last_sent_at_utc is not None:
+        response_data["last_sent_at"] = reminder.last_sent_at_utc
 
     if next_run_at is not None:
         response_data["next_run_at"] = next_run_at

@@ -1614,7 +1614,9 @@ def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch) -> None:
             "parse_mode": None,
         }
     ]
-    assert handled == [((1, scheduled_for), {"final_status": "sent"})]
+    assert handled == [
+        ((1, scheduled_for), {"final_status": "sent", "sent_at": bot.sent_at})
+    ]
 
 
 def test_send_repeating_reminder_sends_message_and_stays_active(monkeypatch) -> None:
@@ -1646,7 +1648,9 @@ def test_send_repeating_reminder_sends_message_and_stays_active(monkeypatch) -> 
             "parse_mode": None,
         }
     ]
-    assert handled == [((2, scheduled_for), {"final_status": None})]
+    assert handled == [
+        ((2, scheduled_for), {"final_status": None, "sent_at": bot.sent_at})
+    ]
 
 
 def test_send_repeating_weather_reminder_uses_html_parse_mode(monkeypatch) -> None:
@@ -1854,7 +1858,9 @@ def test_sent_occurrence_with_unrecorded_watermark_is_not_resent(
 
     assert outcome == scheduler_module.DELIVERY_OUTCOME_SENT_UNRECORDED
     assert len(bot.messages) == 1
-    assert mark_calls == [((77, scheduled_for), {"final_status": None})]
+    assert mark_calls == [
+        ((77, scheduled_for), {"final_status": None, "sent_at": bot.sent_at})
+    ]
     assert "reminder_id=77" in caplog.text
     assert "database_state=missing" in caplog.text
 
@@ -1977,6 +1983,7 @@ def test_revision_change_during_send_cannot_close_new_revision(
     assert current is not None
     assert current["revision"] == 2
     assert current["last_handled_scheduled_for_utc"] is None
+    assert current["last_sent_at_utc"] is None
     assert bot.deleted_messages == [{"chat_id": 100, "message_id": 1}]
     with database_module.get_connection() as connection:
         occurrence = connection.execute(
@@ -2039,6 +2046,10 @@ def test_retry_after_is_persisted_and_worker_retries_delivery(
         ).fetchone()
 
     assert first_outcome == scheduler_module.DELIVERY_OUTCOME_RETRY_SCHEDULED
+    assert (
+        database_module.get_active_reminder_from_db(reminder_id)["last_sent_at_utc"]
+        is None
+    )
     assert pending["status"] == "pending"
     assert pending["delivery_attempts"] == 1
     assert datetime.fromisoformat(pending["next_attempt_at_utc"]) == (
@@ -2046,6 +2057,7 @@ def test_retry_after_is_persisted_and_worker_retries_delivery(
     )
 
     FrozenDateTime.current = fixed_now + timedelta(seconds=121)
+    bot.sent_at = fixed_now + timedelta(seconds=122)
     asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
 
     with database_module.get_connection() as connection:
@@ -2053,13 +2065,14 @@ def test_retry_after_is_persisted_and_worker_retries_delivery(
             "SELECT * FROM reminder_delivery_occurrences"
         ).fetchone()
         stored_reminder = connection.execute(
-            "SELECT status FROM reminders WHERE id = ?",
+            "SELECT status, last_sent_at_utc FROM reminders WHERE id = ?",
             (reminder_id,),
         ).fetchone()
     assert bot.attempts == 2
     assert delivered["status"] == "sent"
     assert delivered["delivery_attempts"] == 2
     assert stored_reminder["status"] == "sent"
+    assert stored_reminder["last_sent_at_utc"] == bot.sent_at.isoformat()
 
 
 def test_delivery_worker_catches_up_missing_due_completion_job_once(
@@ -3946,7 +3959,9 @@ def test_weather_delivery_records_success_when_prepared_cache_delete_fails(
 
     assert outcome == scheduler_module.DELIVERY_OUTCOME_SENT
     assert len(bot.messages) == 1
-    assert handled == [((12, scheduled_for), {"final_status": None})]
+    assert handled == [
+        ((12, scheduled_for), {"final_status": None, "sent_at": bot.sent_at})
+    ]
     assert "Prepared weather report cache deletion failed" in caplog.text
 
 
@@ -3996,7 +4011,9 @@ def test_weather_delivery_falls_back_when_prepared_cache_lookup_fails(
     assert outcome == scheduler_module.DELIVERY_OUTCOME_SENT
     assert build_calls == ["Екатеринбург"]
     assert len(bot.messages) == 1
-    assert handled == [((12, scheduled_for), {"final_status": None})]
+    assert handled == [
+        ((12, scheduled_for), {"final_status": None, "sent_at": bot.sent_at})
+    ]
     assert "Prepared weather report cache lookup failed" in caplog.text
 
 
@@ -4154,7 +4171,9 @@ def test_queue_write_error_does_not_resend_or_block_once_status(
 
     assert len(bot.messages) == 1
     assert len(enqueue_attempts) == scheduler_module.MESSAGE_DELETION_ENQUEUE_ATTEMPTS
-    assert handled == [((1, scheduled_for), {"final_status": "sent"})]
+    assert handled == [
+        ((1, scheduled_for), {"final_status": "sent", "sent_at": bot.sent_at})
+    ]
 
 
 def test_weather_error_message_is_enqueued_when_telegram_accepts_it(

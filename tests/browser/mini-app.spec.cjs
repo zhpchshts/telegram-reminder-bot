@@ -640,6 +640,33 @@ for (const [schedule, controls, expected] of [
 test.describe('reminder timezone is independent of browser and chat timezone', () => {
   test.use({ timezoneId: 'UTC' });
 
+  test('last send uses the reminder calendar day and only appears for a confirmed send', async ({ page, fixture }) => {
+    // Monday just after midnight in Berlin, following a 23-hour Sunday.
+    await page.clock.setFixedTime(new Date('2026-03-29T22:05:00Z'));
+    fixture.store.reset({ timezone: 'UTC', reminders: [
+      reminder({ id: 1, timezone_name: 'Europe/Berlin', last_sent_at: '2026-03-29T22:02:00Z' }),
+      reminder({ id: 2, timezone_name: 'Europe/Berlin', last_sent_at: '2026-03-29T21:55:00Z' }),
+      reminder({ id: 3, timezone_name: 'Europe/Berlin', last_sent_at: '2026-03-28T22:55:00Z' }),
+      reminder({ id: 4, timezone_name: 'UTC', last_sent_at: null }),
+      reminder({ id: 5, timezone_name: 'UTC' }),
+    ] });
+    await openApp(page, fixture);
+    await expect(content(page, 1)).toHaveAccessibleDescription('Последняя отправка: сегодня в 00:02 · Europe/Berlin');
+    await expect(content(page, 2)).toHaveAccessibleDescription('Последняя отправка: вчера в 23:55 · Europe/Berlin');
+    await expect(content(page, 3)).toHaveAccessibleDescription(/Последняя отправка: 28 мар\. 2026 г\., 23:55 · Europe\/Berlin/);
+    for (const id of [4, 5]) {
+      await expect(content(page, id)).not.toContainText('Последняя отправка');
+    }
+    fixture.store.reminders.find((item) => item.id === 4).last_sent_at = '2026-03-29T21:30:00Z';
+    await page.locator('#reload-button').click();
+    await expect(content(page, 4).locator('.reminder-next-run + time')).toHaveText('Последняя отправка: сегодня в 21:30');
+    await expect(content(page, 4).locator('time + .reminder-period')).toBeVisible();
+    await content(page, 4).click();
+    await page.locator('#reminder-text').fill('Уточнить текст');
+    await page.locator('#save-button').click();
+    await expect(content(page, 4)).toHaveAccessibleDescription('Последняя отправка: сегодня в 21:30');
+  });
+
   for (const [timezone, offset] of [
     ['Asia/Yekaterinburg', '+05:00'], ['Europe/Moscow', '+03:00'], ['UTC', '+00:00'],
   ]) {

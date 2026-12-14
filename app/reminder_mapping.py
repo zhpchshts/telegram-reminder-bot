@@ -83,6 +83,9 @@ def build_reminder_read_data(reminder: Any) -> ReminderReadData:
         last_handled_scheduled_for_utc=parse_optional_utc_datetime(
             reminder["last_handled_scheduled_for_utc"]
         ),
+        last_sent_at_utc=parse_optional_utc_datetime(
+            get_optional_row_value(reminder, "last_sent_at_utc")
+        ),
         reminder_kind=get_reminder_kind_from_row(reminder["reminder_kind"]),
         delete_after_two_days=get_bool_from_row(
             get_optional_row_value(reminder, "delete_after_two_days")

@@ -193,7 +193,9 @@ async function createFixtureServer({ host = '127.0.0.1', port = 0 } = {}) {
           if (store.reminders[index].schedule_type !== body.schedule_type || store.reminders[index].reminder_kind !== body.reminder_kind) {
             return json(response, 400, { detail: 'Reminder kind and schedule cannot be changed.' });
           }
-          result = responseFromPayload(body, { id, revision: revision + 1 });
+          result = responseFromPayload(body, {
+            id, revision: revision + 1, last_sent_at: store.reminders[index].last_sent_at,
+          });
           store.reminders[index] = result;
         } else {
           store.reminders.splice(index, 1);

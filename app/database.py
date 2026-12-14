@@ -576,12 +576,31 @@ def mark_reminder_as_missed(reminder_id: int) -> None:
     set_reminder_status(reminder_id, "missed")
 
 
+def _record_reminder_sent_at(
+    connection: sqlite3.Connection,
+    reminder_id: int,
+    sent_at_utc: str,
+    *,
+    expected_revision: int | None = None,
+) -> None:
+    connection.execute(
+        """
+        UPDATE reminders SET last_sent_at_utc = ?
+        WHERE id = ? AND status IN ('active', 'sent')
+          AND (? IS NULL OR revision = ?)
+          AND (last_sent_at_utc IS NULL OR last_sent_at_utc < ?)
+        """,
+        (sent_at_utc, reminder_id, expected_revision, expected_revision, sent_at_utc),
+    )
+
+
 def mark_reminder_occurrence_handled(
     reminder_id: int,
     scheduled_for_utc: datetime,
     *,
     final_status: str | None = None,
     expected_revision: int | None = None,
+    sent_at: datetime | None = None,
 ) -> bool:
     if final_status not in {None, "sent", "missed"}:
         raise ValueError("final_status must be 'sent', 'missed', or None.")
@@ -615,6 +634,10 @@ def mark_reminder_occurrence_handled(
             """,
             params,
         )
+        if cursor.rowcount and sent_at is not None:
+            _record_reminder_sent_at(
+                connection, reminder_id, format_utc_datetime(sent_at)
+            )
 
     return cursor.rowcount > 0
 
@@ -2173,6 +2196,12 @@ def claim_completion_occurrence_delivery(
                     reminder_id=reminder_id,
                     scheduled_for_utc=scheduled_for,
                 )
+                if occurrence["current_message_sent_at_utc"] is not None:
+                    _record_reminder_sent_at(
+                        connection,
+                        reminder_id,
+                        occurrence["current_message_sent_at_utc"],
+                    )
                 return {
                     "outcome": "recovered",
                     "occurrence_id": int(occurrence["id"]),
@@ -2264,6 +2293,13 @@ def activate_claimed_completion_occurrence(
             return {"outcome": "missing"}
         if occurrence["status"] in {"completing", "completed"}:
             same_message = occurrence["current_message_id"] == message_id
+            # Completion can win the race to commit after Telegram accepts the send.
+            _record_reminder_sent_at(
+                connection,
+                occurrence["reminder_id"],
+                sent_at_utc,
+                expected_revision=occurrence["reminder_revision"],
+            )
             return {"outcome": "completed_same" if same_message else "completed_other"}
         if occurrence["status"] == "active":
             same_message = occurrence["current_message_id"] == message_id
@@ -2347,6 +2383,7 @@ def activate_claimed_completion_occurrence(
         )
         if cursor.rowcount != 1:
             return {"outcome": "stale"}
+        _record_reminder_sent_at(connection, occurrence["reminder_id"], sent_at_utc)
         _advance_reminder_watermark(
             connection,
             reminder_id=int(occurrence["reminder_id"]),
@@ -3051,9 +3088,10 @@ def replace_active_completion_message(
     sent_at: datetime,
     next_repeat_at: datetime,
 ) -> bool:
+    sent_at_utc = format_utc_datetime(sent_at)
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        cursor = connection.execute(
+        updated = connection.execute(
             """
             UPDATE reminder_completion_occurrences
             SET current_message_id = ?, current_message_sent_at_utc = ?,
@@ -3067,17 +3105,37 @@ def replace_active_completion_message(
                     AND reminders.requires_completion = 1
                     AND reminders.revision = reminder_completion_occurrences.reminder_revision
               )
+            RETURNING reminder_id
             """,
             (
                 new_message_id,
-                format_utc_datetime(sent_at),
+                sent_at_utc,
                 format_utc_datetime(next_repeat_at),
                 format_utc_datetime(datetime.now(UTC)),
                 occurrence_id,
                 expected_message_id,
             ),
-        )
-        return cursor.rowcount == 1
+        ).fetchone()
+        if updated is None:
+            # A completed occurrence no longer accepts replacements, but the
+            # sending worker still has Telegram's timestamp for the actual repeat.
+            completed = connection.execute(
+                """
+                SELECT reminder_id, reminder_revision FROM reminder_completion_occurrences
+                WHERE id = ? AND status IN ('completing', 'completed')
+                """,
+                (occurrence_id,),
+            ).fetchone()
+            if completed is not None:
+                _record_reminder_sent_at(
+                    connection,
+                    completed["reminder_id"],
+                    sent_at_utc,
+                    expected_revision=completed["reminder_revision"],
+                )
+            return False
+        _record_reminder_sent_at(connection, updated["reminder_id"], sent_at_utc)
+        return True
 
 
 def reschedule_completion_occurrence_after_error(

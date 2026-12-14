@@ -44,3 +44,4 @@ class ReminderReadData:
     month_day: int | None = None
     delivery_paused: bool = False
     delivery_resumed_at_utc: datetime | None = None
+    last_sent_at_utc: datetime | None = None

@@ -30,6 +30,7 @@ def initialize_database_schema(
                 revision INTEGER NOT NULL DEFAULT 1,
                 delivery_tracking_started_at_utc TEXT,
                 last_handled_scheduled_for_utc TEXT,
+                last_sent_at_utc TEXT,
                 client_request_id TEXT,
                 client_request_hash TEXT,
                 client_request_status TEXT,

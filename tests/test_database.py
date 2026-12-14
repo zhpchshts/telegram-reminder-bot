@@ -490,7 +490,8 @@ def test_init_db_preserves_existing_delivery_tracking_boundary(
             """
             UPDATE reminders
             SET delivery_tracking_started_at_utc = '2020-01-01T00:00:00+00:00',
-                last_handled_scheduled_for_utc = '2026-07-02T05:00:00+00:00'
+                last_handled_scheduled_for_utc = '2026-07-02T05:00:00+00:00',
+                last_sent_at_utc = '2026-07-02T05:04:00+00:00'
             WHERE id = ?
             """,
             (reminder_id,),
@@ -880,7 +881,7 @@ def test_init_db_migrates_existing_reminders_without_losing_data(
         reminder = connection.execute(
             """
             SELECT text, reminder_kind, requires_completion,
-                   repeat_interval_minutes, revision
+                   repeat_interval_minutes, revision, last_sent_at_utc
             FROM reminders WHERE id = 1
             """
         ).fetchone()
@@ -892,7 +893,7 @@ def test_init_db_migrates_existing_reminders_without_losing_data(
             """
         ).fetchone()["sql"]
 
-    assert tuple(reminder) == ("Сохранить меня", "text", 0, None, 1)
+    assert tuple(reminder) == ("Сохранить меня", "text", 0, None, 1, None)
     assert " ".join(weather_index_sql.split()).endswith(
         "WHERE status = 'active' AND reminder_kind = 'weather'"
     )
@@ -968,12 +969,14 @@ def test_update_reminder_resets_delivery_tracking_state(
             UPDATE reminders
             SET
                 delivery_tracking_started_at_utc = ?,
-                last_handled_scheduled_for_utc = ?
+                last_handled_scheduled_for_utc = ?,
+                last_sent_at_utc = ?
             WHERE id = ?
             """,
             (
                 "2020-01-01T00:00:00+00:00",
                 "2026-07-02T05:00:00+00:00",
+                "2026-07-02T05:04:00+00:00",
                 reminder_id,
             ),
         )
@@ -993,6 +996,7 @@ def test_update_reminder_resets_delivery_tracking_state(
         reminder["delivery_tracking_started_at_utc"]
     ) > datetime(2020, 1, 1, tzinfo=timezone.utc)
     assert reminder["last_handled_scheduled_for_utc"] is None
+    assert reminder["last_sent_at_utc"] == "2026-07-02T05:04:00+00:00"
     assert reminder["revision"] == 2
 
 
@@ -1098,9 +1102,14 @@ def test_mark_reminder_occurrence_handled_is_monotonic_and_atomic(
     )
     newer = datetime(2026, 7, 3, 5, 0, tzinfo=timezone.utc)
     older = datetime(2026, 7, 2, 5, 0, tzinfo=timezone.utc)
+    sent_at = newer + timedelta(minutes=5)
 
-    assert database.mark_reminder_occurrence_handled(repeating_id, newer)
-    assert not database.mark_reminder_occurrence_handled(repeating_id, older)
+    assert database.mark_reminder_occurrence_handled(
+        repeating_id, newer, sent_at=sent_at
+    )
+    assert not database.mark_reminder_occurrence_handled(
+        repeating_id, older, sent_at=sent_at + timedelta(minutes=1)
+    )
     assert database.mark_reminder_occurrence_handled(
         once_sent_id,
         newer,
@@ -1124,11 +1133,13 @@ def test_mark_reminder_occurrence_handled_is_monotonic_and_atomic(
         "2026-07-03T05:00:00+00:00"
     )
     assert rows[repeating_id]["status"] == "active"
+    assert rows[repeating_id]["last_sent_at_utc"] == sent_at.isoformat()
     assert rows[once_sent_id]["status"] == "sent"
     assert rows[once_sent_id]["last_handled_scheduled_for_utc"] == (
         "2026-07-03T05:00:00+00:00"
     )
     assert rows[once_missed_id]["status"] == "missed"
+    assert rows[once_missed_id]["last_sent_at_utc"] is None
 
     assert (
         database.get_reminder_occurrence_handling_state(repeating_id, older)
@@ -1148,6 +1159,12 @@ def test_mark_reminder_occurrence_handled_is_monotonic_and_atomic(
             newer + timedelta(days=1),
         )
         == "inactive"
+    )
+    assert database.mark_reminder_occurrence_handled(
+        repeating_id, newer + timedelta(days=1)
+    )
+    assert database.get_active_reminder_from_db(repeating_id)["last_sent_at_utc"] == (
+        sent_at.isoformat()
     )
 
 

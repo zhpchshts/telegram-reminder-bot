@@ -1,7 +1,7 @@
 import asyncio
 from time import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -44,6 +44,7 @@ def test_create_bot_runtime_builds_polling_and_api_context(
     class FakeBot:
         def __init__(self, token: str) -> None:
             self.token = token
+            self.session = Mock()
 
     class FakeDispatcher:
         def __init__(self) -> None:
@@ -63,6 +64,9 @@ def test_create_bot_runtime_builds_polling_and_api_context(
     )
 
     assert runtime.bot.token == "test-token"
+    runtime.bot.session.middleware.register.assert_called_once_with(
+        runtime_module.pause_on_group_send_denied
+    )
     assert runtime.dispatcher.routers == [
         runtime_module.completion_router,
         runtime_module.router,
@@ -79,6 +83,7 @@ def test_runtime_token_signs_handler_launch_context_for_api(
     class FakeBot:
         def __init__(self, token: str) -> None:
             self.token = token
+            self.session = Mock()
 
     class FakeDispatcher:
         def include_router(self, router) -> None:
@@ -199,6 +204,40 @@ def test_create_api_server_uses_runtime_api_app_and_network_settings() -> None:
     assert server.config.port == 9000
 
 
+def test_membership_backlog_is_applied_without_acknowledging_unhandled_commands(
+    monkeypatch,
+):
+    prepare_jobs = AsyncMock()
+    monkeypatch.setattr(runtime_module, "prepare_future_reminder_jobs", prepare_jobs)
+    first_page = [
+        SimpleNamespace(update_id=i, my_chat_member=(i == 75 or None))
+        for i in range(100)
+    ]
+    command = SimpleNamespace(update_id=100, my_chat_member=None)
+    rejoin = SimpleNamespace(update_id=101, my_chat_member=object())
+    bot = SimpleNamespace(
+        get_updates=AsyncMock(side_effect=[first_page, [command, rejoin]]),
+        get_webhook_info=AsyncMock(
+            return_value=SimpleNamespace(pending_update_count=102)
+        ),
+    )
+    allowed = ["my_chat_member", "message", "callback_query"]
+    dispatcher = SimpleNamespace(
+        resolve_used_update_types=Mock(return_value=allowed), feed_update=AsyncMock()
+    )
+    runtime = BotRuntime(bot=bot, dispatcher=dispatcher, api_app=FastAPI())
+
+    asyncio.run(runtime_module.apply_pending_membership_updates(runtime))
+
+    assert [call.kwargs for call in bot.get_updates.await_args_list] == [
+        {"offset": None, "limit": 100, "timeout": 0, "allowed_updates": allowed},
+        {"offset": 100, "limit": 100, "timeout": 0, "allowed_updates": allowed},
+    ]
+    handled = [call.args for call in dispatcher.feed_update.await_args_list]
+    assert handled == [(bot, update) for update in [*first_page, rejoin]]
+    prepare_jobs.assert_awaited_once_with(bot)
+
+
 def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
     monkeypatch,
 ) -> None:
@@ -208,12 +247,21 @@ def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
     class FakeScheduler:
         running = False
 
-        def start(self) -> None:
+        def start(self, *, paused: bool) -> None:
+            assert paused
             self.running = True
             calls.append("scheduler.start")
 
+        def resume(self) -> None:
+            calls.append("scheduler.resume")
+
         def get_job(self, job_id: str):
             return object()
+
+        def add_job(self, func, *, trigger, args, **kwargs):
+            assert func is runtime_module.recover_paused_chat_memberships
+            assert trigger == "date" and args == [bot]
+            calls.append("recover_paused_chat_memberships")
 
     async def fake_set_bot_commands(received_bot) -> None:
         calls.append(("set_bot_commands", received_bot))
@@ -230,6 +278,15 @@ def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
 
     monkeypatch.setattr(runtime_module, "init_db", lambda: calls.append("init_db"))
     monkeypatch.setattr(runtime_module, "set_bot_commands", fake_set_bot_commands)
+    monkeypatch.setattr(
+        runtime_module,
+        "apply_pending_membership_updates",
+        AsyncMock(
+            side_effect=lambda runtime: calls.append(
+                ("pending_membership", runtime.bot)
+            )
+        ),
+    )
     monkeypatch.setattr(
         runtime_module,
         "restore_active_reminders",
@@ -260,9 +317,12 @@ def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
         "init_db",
         ("set_bot_commands", bot),
         "scheduler.start",
+        ("pending_membership", bot),
         ("restore_active_reminders", bot),
         ("schedule_healthcheck", bot, 100),
         ("restore_tma_button_refreshes", bot),
+        "recover_paused_chat_memberships",
+        "scheduler.resume",
     ]
     assert runtime.api_app.state.reminders_restored is True
 
@@ -274,6 +334,7 @@ def test_prepare_bot_runtime_fails_closed_when_required_worker_is_missing(
 
     class FakeScheduler:
         running = True
+        pause = Mock()
 
         def get_job(self, job_id: str):
             if job_id == "completion-occurrence-repeat-worker":
@@ -288,6 +349,7 @@ def test_prepare_bot_runtime_fails_closed_when_required_worker_is_missing(
 
     monkeypatch.setattr(runtime_module, "init_db", lambda: None)
     monkeypatch.setattr(runtime_module, "set_bot_commands", fake_set_bot_commands)
+    monkeypatch.setattr(runtime_module, "apply_pending_membership_updates", AsyncMock())
     monkeypatch.setattr(
         runtime_module,
         "restore_active_reminders",

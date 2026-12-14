@@ -1,10 +1,12 @@
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
+from aiogram import Bot, Dispatcher
 import pytest
 
 from app import handlers, tma_buttons
@@ -18,6 +20,72 @@ TIMEZONE_NAME = "Asia/Yekaterinburg"
 TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 BOT = object()
 ISSUED_AT = 1_800_000_000
+
+
+def test_dispatcher_receives_bot_membership_update(monkeypatch) -> None:
+    membership = AsyncMock()
+    monkeypatch.setattr(handlers, "update_chat_reminder_membership", membership)
+    dispatcher = Dispatcher()
+    dispatcher.include_router(deepcopy(handlers.router))
+    assert "my_chat_member" in dispatcher.resolve_used_update_types()
+
+    async def scenario() -> None:
+        async with Bot(token="123456:synthetic") as bot:
+            bot_user = {"id": bot.id, "is_bot": True, "first_name": "Незабудка"}
+            update = {
+                "update_id": 71,
+                "my_chat_member": {
+                    "chat": {"id": -231, "type": "supergroup"},
+                    "from": {"id": USER_ID, "is_bot": False, "first_name": "Олег"},
+                    "date": ISSUED_AT,
+                    "old_chat_member": {"user": bot_user, "status": "member"},
+                    "new_chat_member": {"user": bot_user, "status": "left"},
+                },
+            }
+            await dispatcher.feed_raw_update(bot, update)
+            membership.assert_awaited_once_with(
+                bot,
+                -231,
+                is_member=False,
+                event_at=datetime.fromtimestamp(ISSUED_AT, timezone.utc),
+                update_id=71,
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("old_status", "new_status", "expected"),
+    [
+        (("kicked", None), ("member", None), True),
+        (("restricted", True), ("restricted", False), False),
+        (("restricted", False), ("restricted", True), True),
+        (("member", None), ("administrator", None), None),
+        (("member", None), ("restricted", True), None),
+        (("left", None), ("kicked", None), None),
+    ],
+)
+def test_membership_changes_only_when_bot_enters_or_leaves(
+    monkeypatch, old_status, new_status, expected
+) -> None:
+    membership = AsyncMock()
+    monkeypatch.setattr(handlers, "update_chat_reminder_membership", membership)
+    date = datetime.fromtimestamp(ISSUED_AT, timezone.utc)
+    event = SimpleNamespace(
+        old_chat_member=SimpleNamespace(status=old_status[0], is_member=old_status[1]),
+        new_chat_member=SimpleNamespace(status=new_status[0], is_member=new_status[1]),
+        chat=SimpleNamespace(id=CHAT_ID),
+        date=date,
+    )
+    asyncio.run(
+        handlers.bot_membership_changed(event, BOT, SimpleNamespace(update_id=5))
+    )
+    if expected is None:
+        membership.assert_not_awaited()
+    else:
+        membership.assert_awaited_once_with(
+            BOT, CHAT_ID, is_member=expected, event_at=date, update_id=5
+        )
 
 
 @dataclass(frozen=True, slots=True)

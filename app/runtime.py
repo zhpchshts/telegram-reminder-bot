@@ -18,8 +18,13 @@ from app.config import (
 from app.completion_handlers import router as completion_router
 from app.database import init_db
 from app.handlers import router
+from app.membership_recovery import (
+    pause_on_group_send_denied,
+    recover_paused_chat_memberships,
+)
 from app.scheduler import (
     get_missing_required_scheduler_job_ids,
+    prepare_future_reminder_jobs,
     restore_active_reminders,
     schedule_healthcheck,
     scheduler,
@@ -66,6 +71,7 @@ def create_bot_runtime(
         BOT_TOKEN if bot_token is None else bot_token
     )
     bot = Bot(token=configured_bot_token)
+    bot.session.middleware.register(pause_on_group_send_denied)
     dispatcher = Dispatcher()
     dispatcher.include_router(completion_router)
     dispatcher.include_router(router)
@@ -139,14 +145,51 @@ async def set_bot_commands(bot: Bot) -> None:
     )
 
 
+async def apply_pending_membership_updates(runtime: BotRuntime) -> None:
+    """Apply queued membership changes before reminder catch-up can send."""
+    offset = None
+    remaining = None
+    allowed_updates = runtime.dispatcher.resolve_used_update_types()
+    while True:
+        updates = await runtime.bot.get_updates(
+            offset=offset, limit=100, timeout=0, allowed_updates=allowed_updates
+        )
+        if len(updates) == 100 and remaining is None:
+            # Bound the startup work even if more updates keep arriving.
+            remaining = (await runtime.bot.get_webhook_info()).pending_update_count
+        more_pages = len(updates) == 100 and remaining > len(updates)
+        if more_pages and offset is None:
+            await prepare_future_reminder_jobs(runtime.bot)
+        for update in updates:
+            if update.my_chat_member is not None:
+                await runtime.dispatcher.feed_update(runtime.bot, update)
+            elif more_pages:
+                # Fetching the next page acknowledges this one. Dispatch ordinary
+                # updates first, just as polling would, so commands are not lost.
+                try:
+                    await runtime.dispatcher.feed_update(runtime.bot, update)
+                except Exception as error:
+                    LOGGER.error(
+                        "Startup update handler failed: %s", type(error).__name__
+                    )
+        if not more_pages:
+            # Leave this page unacknowledged for normal polling. Membership
+            # transitions are idempotent and other updates are still untouched.
+            return
+        offset = updates[-1].update_id + 1
+        remaining -= len(updates)
+
+
 async def prepare_bot_runtime(runtime: BotRuntime) -> None:
     runtime.api_app.state.reminders_restored = False
     init_db()
     await set_bot_commands(runtime.bot)
+    if scheduler.running:
+        scheduler.pause()
+    else:
+        scheduler.start(paused=True)
 
-    if not scheduler.running:
-        scheduler.start()
-
+    await apply_pending_membership_updates(runtime)
     await restore_active_reminders(runtime.bot)
 
     if HEALTHCHECK_CHAT_ID is not None:
@@ -162,6 +205,15 @@ async def prepare_bot_runtime(runtime: BotRuntime) -> None:
         )
 
     restore_tma_button_refreshes(runtime.bot)
+    scheduler.add_job(
+        recover_paused_chat_memberships,
+        trigger="date",
+        args=[runtime.bot],
+        id="recover-paused-chat-memberships",
+        replace_existing=True,
+        misfire_grace_time=None,
+    )
+    scheduler.resume()
     runtime.api_app.state.reminders_restored = True
 
 

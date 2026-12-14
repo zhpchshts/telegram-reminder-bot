@@ -374,6 +374,7 @@ def test_create_scheduled_reminder_creates_db_record_and_schedules_job(
     assert scheduled_calls == [
         {
             "bot": bot,
+            "chat_id": 100,
             "reminder_id": 42,
             "schedule_type": "every_days",
             "start_at": start_at,
@@ -985,6 +986,44 @@ def test_idempotency_hash_distinguishes_timezones_with_same_initial_offset() -> 
     assert request_hash != reminder_service_module.build_reminder_idempotency_hash(
         other_timezone
     )
+
+
+def test_pending_creation_in_paused_chat_can_be_retried_without_a_job(monkeypatch):
+    scheduler = FakeScheduler(None)
+    monkeypatch.setattr(scheduler_module, "scheduler", scheduler)
+    monkeypatch.setattr(reminder_service_module, "scheduler", scheduler)
+    database_module.init_db()
+    chat_id = -123
+    database_module.apply_chat_membership(
+        chat_id, is_member=False, event_at=datetime.now(timezone.utc), update_id=42
+    )
+    data = ReminderCreateData(
+        reminder_text="Проверить расписание",
+        schedule_type="once",
+        start_at=datetime(2099, 1, 1, 9, 0),
+        timezone_name="UTC",
+    )
+    params = dict(
+        bot=object(), chat_id=chat_id, data=data, idempotency_key="create-request"
+    )
+    with monkeypatch.context() as scoped:
+        # The process stops before recording the successful creation.
+        scoped.setattr(
+            reminder_service_module,
+            "mark_reminder_idempotency_succeeded",
+            lambda **kw: False,
+        )
+        reminder_id = create_scheduled_reminder(**params)
+    assert scheduler_module.scheduler.get_job(str(reminder_id)) is None
+    assert create_scheduled_reminder(**params) == reminder_id
+    record = database_module.get_reminder_idempotency_record(
+        chat_id=chat_id,
+        client_request_id=params["idempotency_key"],
+        client_request_hash=reminder_service_module.build_reminder_idempotency_hash(
+            data
+        ),
+    )
+    assert record["client_request_status"] == "succeeded"
 
 
 @pytest.mark.parametrize("job_revision", [None, 1, 2, 3])

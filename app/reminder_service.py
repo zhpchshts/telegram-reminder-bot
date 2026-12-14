@@ -296,7 +296,7 @@ def resolve_reminder_idempotency_record(
 
     expected_job_name = f"reminder-revision:{int(record['revision'])}"
     current_job = scheduler.get_job(str(reminder_id))
-    if (
+    if record.get("delivery_paused") or (
         current_job is not None
         and getattr(current_job, "name", None) == expected_job_name
     ):
@@ -413,6 +413,7 @@ def create_scheduled_reminder(
         schedule_reminder(
             bot=bot,
             reminder_id=reminder_id,
+            chat_id=chat_id,
             schedule_type=data.schedule_type,
             start_at=data.start_at,
             interval_days=data.interval_days,
@@ -542,6 +543,7 @@ def _update_active_reminder_for_chat(
         schedule_reminder(
             bot=bot,
             reminder_id=reminder_id,
+            chat_id=chat_id,
             schedule_type=data.schedule_type,
             start_at=data.start_at,
             interval_days=data.interval_days,

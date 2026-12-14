@@ -121,6 +121,7 @@ def test_init_db_owns_connection_and_passes_explicit_migration_timestamp(
     (
         "reminders",
         "chat_settings",
+        "chat_delivery_membership",
         "reminder_completion_occurrences",
         "reminder_delivery_occurrences",
     ),
@@ -500,6 +501,164 @@ def test_init_db_preserves_existing_delivery_tracking_boundary(
     database.init_db()
 
     assert dict(database.get_active_reminder_from_db(reminder_id)) == before
+
+
+def test_membership_migration_preserves_reminders_settings_and_pause(
+    monkeypatch, tmp_path
+):
+    use_test_db(monkeypatch, tmp_path)
+    removal = datetime(2026, 8, 5, 12, tzinfo=timezone.utc)
+    database.set_chat_timezone(-10, "Europe/Berlin")
+    reminder_id = database.create_reminder_in_db(
+        chat_id=-10,
+        reminder_text="На завтра",
+        schedule_type="once",
+        start_at=removal + timedelta(days=1),
+        timezone="UTC",
+    )
+    other = database.create_reminder_in_db(
+        chat_id=-20,
+        reminder_text="Другой чат",
+        schedule_type="once",
+        start_at=removal + timedelta(days=1),
+        timezone="UTC",
+    )
+    with database.get_connection() as connection:
+        connection.execute("DROP TABLE chat_delivery_membership")
+    database.init_db()
+    assert database.get_chat_delivery_membership(-10) is None
+    before = dict(database.get_reminder_from_db(reminder_id))
+    assert database.apply_chat_membership(
+        -10, is_member=False, event_at=removal, update_id=20
+    )
+    database.init_db()
+    assert dict(database.get_active_reminder_from_db(reminder_id)) == {
+        **before,
+        "delivery_paused": 1,
+    }
+    assert database.get_chat_timezone(-10) == "Europe/Berlin"
+    assert [row["id"] for row in database.get_all_active_reminders()] == [other]
+
+    returned = removal + timedelta(hours=1)
+    processed = returned + timedelta(minutes=10)
+    assert database.apply_chat_membership(
+        -10, is_member=True, event_at=returned, update_id=21, resume_at=processed
+    )
+    for event_at, update_id in [(returned, 21), (returned, 20), (removal, 22)]:
+        assert not database.apply_chat_membership(
+            -10, is_member=False, event_at=event_at, update_id=update_id
+        )
+    assert dict(database.get_active_reminder_from_db(reminder_id)) == {
+        **before,
+        "delivery_resumed_at_utc": processed.isoformat(),
+    }
+    assert database.get_chat_timezone(-10) == "Europe/Berlin"
+
+
+def test_startup_membership_reconciliation_requires_same_paused_group(
+    monkeypatch, tmp_path
+):
+    use_test_db(monkeypatch, tmp_path)
+    removed = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    returned = removed + timedelta(days=7)
+    for chat_id in (-100, 100):
+        database.create_reminder_in_db(
+            chat_id=chat_id,
+            reminder_text="В отсутствие бота",
+            schedule_type="once",
+            start_at=removed + timedelta(days=1),
+            timezone="UTC",
+        )
+    for chat_id in (-100, -200, 100):
+        database.apply_chat_membership(
+            chat_id, is_member=False, event_at=removed, update_id=8
+        )
+    [snapshot] = database.list_paused_reminder_chats()
+    assert snapshot["chat_id"] == -100
+
+    database.apply_chat_membership(
+        -100, is_member=False, event_at=returned, update_id=10
+    )
+    assert not database.resume_chat_if_still_paused(
+        **dict(snapshot), resume_at=returned
+    )
+    assert database.get_chat_delivery_membership(-100)["is_member"] == 0
+    [current] = database.list_paused_reminder_chats()
+    assert database.resume_chat_if_still_paused(**dict(current), resume_at=returned)
+    assert not database.resume_chat_if_still_paused(**dict(current), resume_at=returned)
+    assert database.get_chat_delivery_membership(-100)["update_id"] == 10
+    assert not database.get_active_reminders_for_chat(-100)
+    assert database.get_active_reminders_for_chat(100)
+    assert database.list_paused_reminder_chats() == []
+
+
+def test_return_preserves_second_fold_once_that_is_still_in_the_future(
+    monkeypatch, tmp_path
+):
+    use_test_db(monkeypatch, tmp_path)
+    start = datetime.fromisoformat("2026-10-25T02:30:00+01:00")
+
+    def make_once(tracking):
+        reminder_id = database.create_reminder_in_db(
+            chat_id=-10,
+            reminder_text="В переход часов",
+            schedule_type="once",
+            start_at=start,
+            timezone="Europe/Berlin",
+        )
+        with database.get_connection() as connection:
+            connection.execute(
+                "UPDATE reminders SET delivery_tracking_started_at_utc = ? WHERE id = ?",
+                (tracking, reminder_id),
+            )
+        return reminder_id
+
+    first_fold = make_once("2026-10-24T12:00:00+00:00")
+    second_fold = make_once("2026-10-25T00:59:59+00:00")
+    returned = datetime.fromisoformat("2026-10-25T01:00:00+00:00")
+    assert database.apply_chat_membership(
+        -10, is_member=True, event_at=returned, update_id=5
+    )
+    assert database.get_reminder_from_db(first_fold)["status"] == "missed"
+    assert database.get_reminder_from_db(second_fold)["status"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "error_type"),
+    [
+        ("start_at", "invalid-legacy-date", "ValueError"),
+        ("timezone", "Invalid/Legacy-Zone", "ZoneInfoNotFoundError"),
+    ],
+)
+def test_return_isolates_invalid_legacy_once(
+    monkeypatch, tmp_path, caplog, column, value, error_type
+):
+    use_test_db(monkeypatch, tmp_path)
+    returned = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    ids = [
+        database.create_reminder_in_db(
+            chat_id=-10,
+            reminder_text="Напоминание",
+            schedule_type="once",
+            start_at=returned - timedelta(hours=1),
+            timezone="UTC",
+        )
+        for _ in range(2)
+    ]
+    invalid, valid = ids
+    with database.get_connection() as connection:
+        connection.execute(
+            f"UPDATE reminders SET {column} = ? WHERE id = ?", (value, invalid)
+        )
+    database.apply_chat_membership(-10, is_member=False, event_at=returned, update_id=5)
+    assert database.apply_chat_membership(
+        -10, is_member=True, event_at=returned, update_id=6
+    )
+    assert database.get_chat_delivery_membership(-10)["is_member"] == 1
+    assert database.get_reminder_from_db(invalid)["status"] == "active"
+    assert database.get_reminder_from_db(valid)["status"] == "missed"
+    assert f"reminder_id={invalid} error_type={error_type}" in caplog.text
+    assert value not in caplog.text
 
 
 def test_init_db_adds_button_refreshes_to_existing_database(
@@ -1021,6 +1180,109 @@ def prepare_equivalent_delivery_claims(monkeypatch, tmp_path, requires_completio
             ]
 
     return reminder_id, table, claim, rows
+
+
+@pytest.mark.parametrize("requires_completion", [False, True])
+def test_chat_removal_retires_retries_and_return_accepts_only_future_claims(
+    monkeypatch, tmp_path, requires_completion
+):
+    reminder_id, _, claim, rows = prepare_equivalent_delivery_claims(
+        monkeypatch, tmp_path, requires_completion
+    )
+    due = datetime(2026, 3, 29, 7, tzinfo=timezone.utc)
+    assert claim(due, token="in-progress", now=due)["outcome"] == "claimed"
+    assert database.apply_chat_membership(
+        100, is_member=False, event_at=due, update_id=5
+    )
+    future = due + timedelta(days=1)
+    assert claim(future, token="absent", now=future)["outcome"] == "inactive"
+    [cancelled] = rows()
+    assert cancelled["status"] == "cancelled"
+
+    returned = due + timedelta(hours=1)
+    assert database.apply_chat_membership(
+        100, is_member=True, event_at=returned, update_id=6
+    )
+    assert claim(due, token="stale", now=returned)["outcome"] == "inactive"
+    assert claim(returned, token="at-boundary", now=returned)["outcome"] == "inactive"
+    assert claim(future, token="future", now=future)["outcome"] == "claimed"
+    assert database.get_reminder_from_db(reminder_id)["status"] == "active"
+
+
+@pytest.mark.parametrize("with_checkpoint", [False, True])
+def test_chat_removal_preserves_acknowledged_completion(
+    monkeypatch, tmp_path, with_checkpoint
+):
+    use_test_db(monkeypatch, tmp_path)
+    due = datetime(2026, 3, 29, 7, tzinfo=timezone.utc)
+    reminder_id = database.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Подтвердить",
+        schedule_type="once",
+        start_at=due,
+        timezone="UTC",
+        requires_completion=True,
+        repeat_interval_minutes=5,
+        delete_after_two_days=True,
+    )
+    occurrence_id = database.claim_completion_occurrence_delivery(
+        reminder_id=reminder_id,
+        expected_revision=1,
+        scheduled_for_utc=due,
+        rendered_text="Подтвердить",
+        claim_token="send",
+        now=due,
+        stale_before=due - timedelta(minutes=2),
+    )["occurrence_id"]
+    completed = database.complete_completion_occurrence(
+        occurrence_id=occurrence_id,
+        chat_id=100,
+        callback_message_id=123,
+        callback_message_sent_at=due,
+        user_id=42,
+        display_name="Пользователь",
+        completed_at=due,
+    )
+    assert completed["outcome"] == "completing"
+    claim_args = dict(
+        occurrence_id=occurrence_id, now=due, stale_before=due - timedelta(minutes=2)
+    )
+    publication = database.claim_completion_publication(
+        claim_token="first", **claim_args
+    )
+    assert publication["can_send"]
+    if with_checkpoint:
+        assert (
+            database.checkpoint_completion_message(
+                occurrence_id=occurrence_id,
+                claim_token="first",
+                message_id=456,
+                sent_at=due,
+            )
+            == "checkpointed"
+        )
+
+    database.apply_chat_membership(100, is_member=False, event_at=due, update_id=5)
+    database.apply_chat_membership(
+        100, is_member=True, event_at=due + timedelta(hours=1), update_id=6
+    )
+    retry = database.claim_completion_publication(claim_token="second", **claim_args)
+    if with_checkpoint:
+        assert retry["outcome"] == "claimed"
+        assert not retry["can_send"]
+        assert database.finalize_completion_publication(
+            occurrence_id=occurrence_id, claim_token="second", now=due
+        )
+    else:
+        assert retry["outcome"] == "already_completed"
+    assert database.get_reminder_from_db(reminder_id)["status"] == "sent"
+    with database.get_connection() as connection:
+        row = connection.execute(
+            "SELECT status, completed_by_user_id FROM reminder_completion_occurrences WHERE id = ?",
+            (occurrence_id,),
+        ).fetchone()
+    assert row["status"] == "completed"
+    assert row["completed_by_user_id"] == 42
 
 
 @pytest.mark.parametrize("requires_completion", [False, True])

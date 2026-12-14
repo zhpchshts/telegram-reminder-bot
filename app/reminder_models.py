@@ -42,3 +42,5 @@ class ReminderReadData:
     day_of_week: str | None = None
     month_week_number: int | None = None
     month_day: int | None = None
+    delivery_paused: bool = False
+    delivery_resumed_at_utc: datetime | None = None

@@ -206,6 +206,81 @@ def test_schedule_once_reminder_adds_date_job(monkeypatch) -> None:
     assert job["name"] == "reminder-revision:1"
 
 
+def test_removed_chat_resumes_at_next_calendar_occurrence_after_restart(
+    monkeypatch, tmp_path, scheduler_clock
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    bot = FakeBot()
+    chat_id = -101
+    first = scheduler_clock.current + timedelta(hours=1)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=chat_id,
+        reminder_text="Раз в два дня",
+        schedule_type="every_days",
+        interval_days=2,
+        start_at=first,
+        timezone="UTC",
+    )
+
+    async def scenario() -> None:
+        original = AsyncIOScheduler(timezone=timezone.utc)
+        monkeypatch.setattr(scheduler_module, "scheduler", original)
+        original.start(paused=True)
+        try:
+            await scheduler_module.restore_active_reminders(bot)
+            assert original.get_job(str(reminder_id)).next_run_time == first
+            before_leave = scheduler_module.build_reminder_read_data(
+                database_module.get_active_reminder_from_db(reminder_id)
+            )
+            await scheduler_module.update_chat_reminder_membership(
+                bot,
+                chat_id,
+                is_member=False,
+                event_at=scheduler_clock.current,
+                update_id=1,
+            )
+            assert original.get_job(str(reminder_id)) is None
+            scheduler_module.schedule_reminder_data(bot, before_leave)
+            assert original.get_job(str(reminder_id)) is None
+        finally:
+            original.shutdown()
+
+        scheduler_clock.current = first + timedelta(days=4)
+        restored = AsyncIOScheduler(timezone=timezone.utc)
+        monkeypatch.setattr(scheduler_module, "scheduler", restored)
+        restored.start(paused=True)
+        try:
+            await scheduler_module.restore_active_reminders(bot)
+            await scheduler_module.run_scheduled_reminder(bot, reminder_id)
+            await scheduler_module.process_due_reminder_deliveries(bot)
+            assert restored.get_job(str(reminder_id)) is None
+            assert bot.messages == []
+
+            # Process a delayed join exactly when another occurrence would be due.
+            await scheduler_module.update_chat_reminder_membership(
+                bot,
+                chat_id,
+                is_member=True,
+                event_at=first + timedelta(days=3),
+                update_id=2,
+            )
+            await scheduler_module.process_due_reminder_deliveries(bot)
+            await scheduler_module.restore_active_reminders(bot)
+            next_run = first + timedelta(days=6)
+            assert restored.get_job(str(reminder_id)).next_run_time == next_run
+            assert bot.messages == []
+
+            scheduler_clock.current = next_run
+            await scheduler_module.run_scheduled_reminder(bot, reminder_id)
+            await scheduler_module.process_due_reminder_deliveries(bot)
+            assert [message["text"] for message in bot.messages] == ["Раз в два дня"]
+        finally:
+            restored.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_schedule_reminder_does_not_replace_higher_revision_job(monkeypatch) -> None:
     class SchedulerWithNewerJob(FakeScheduler):
         def get_job(self, job_id: str):
@@ -223,6 +298,47 @@ def test_schedule_reminder_does_not_replace_higher_revision_job(monkeypatch) -> 
     )
 
     assert fake_scheduler.jobs == []
+
+
+def test_prepare_future_jobs_skips_catchup_and_continues_after_invalid_row(
+    monkeypatch, tmp_path, scheduler_clock, caplog
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    first = scheduler_clock.current + timedelta(hours=1)
+    once = database_module.create_reminder_in_db(
+        chat_id=-102,
+        reminder_text="Один раз",
+        start_at=first,
+        schedule_type="once",
+        timezone="UTC",
+    )
+    daily = database_module.create_reminder_in_db(
+        chat_id=-102,
+        reminder_text="Ежедневно",
+        start_at=first,
+        schedule_type="every_days",
+        interval_days=1,
+        timezone="UTC",
+    )
+    rows = database_module.get_all_active_reminders()
+    monkeypatch.setattr(
+        scheduler_module,
+        "get_all_active_reminders",
+        lambda: [{"id": -1, "chat_id": -102}, *rows],
+    )
+    scheduler_clock.current = first + timedelta(days=3)
+    jobs = FakeScheduler()
+    monkeypatch.setattr(scheduler_module, "scheduler", jobs)
+    bot = FakeBot()
+    asyncio.run(scheduler_module.prepare_future_reminder_jobs(bot))
+
+    assert bot.messages == []
+    assert database_module.get_active_reminder_from_db(once) is not None
+    [job] = jobs.jobs
+    assert job["id"] == str(daily)
+    assert job["next_run_time"] == first + timedelta(days=4)
+    assert "stage=future_job_reconciliation" in caplog.text
 
 
 def test_schedule_every_days_reminder_registers_selected_calendar_interval(monkeypatch):
@@ -250,6 +366,8 @@ def test_schedule_every_days_reminder_registers_selected_calendar_interval(monke
 
 
 def test_reconciler_only_replaces_missing_or_stale_revision_job(monkeypatch) -> None:
+    database_module.init_db()
+
     class ReconcileScheduler(FakeScheduler):
         current_job = SimpleNamespace(name="reminder-revision:1")
 
@@ -2456,6 +2574,7 @@ def test_run_scheduled_reminder_delivers_exact_latest_occurrence(monkeypatch) ->
 def test_restore_catches_up_last_runs_and_continues_after_error(
     monkeypatch,
 ) -> None:
+    database_module.init_db()
     fixed_now = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
     class FrozenDateTime(datetime):
@@ -2552,6 +2671,8 @@ def test_restore_catches_up_last_runs_and_continues_after_error(
 def test_restore_waits_for_catchup_before_registering_close_future_run(
     monkeypatch,
 ) -> None:
+    database_module.init_db()
+
     class MutableDateTime(datetime):
         current = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
@@ -2667,6 +2788,7 @@ def test_restore_waits_for_catchup_before_registering_close_future_run(
 def test_restore_reloads_regular_reminder_after_recorded_catchup(
     monkeypatch,
 ) -> None:
+    database_module.init_db()
     fixed_now = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
     class FrozenDateTime(datetime):
@@ -2788,6 +2910,7 @@ def test_restore_sent_unrecorded_does_not_repeat_catchup(
     monkeypatch,
     current_hour,
 ) -> None:
+    database_module.init_db()
     fixed_now = datetime(2026, 7, 18, current_hour, 0, tzinfo=timezone.utc)
 
     class FrozenDateTime(datetime):
@@ -2901,6 +3024,8 @@ def test_restore_catchup_limit_stops_pathological_cycle(
 def test_restore_catches_iteration_created_during_repeated_catchup(
     monkeypatch,
 ) -> None:
+    database_module.init_db()
+
     class MutableDateTime(datetime):
         current = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
@@ -2984,6 +3109,7 @@ def test_restore_mapping_error_does_not_block_next_or_maintenance_jobs(
     monkeypatch,
     caplog,
 ) -> None:
+    database_module.init_db()
     fixed_now = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
     class FrozenDateTime(datetime):
@@ -3032,6 +3158,7 @@ def test_restore_calculation_error_does_not_block_next_reminder(
     monkeypatch,
     caplog,
 ) -> None:
+    database_module.init_db()
     fixed_now = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
 
     class FrozenDateTime(datetime):
@@ -3381,7 +3508,7 @@ def test_send_healthcheck_sends_status_message(monkeypatch) -> None:
     monkeypatch.setattr(scheduler_module, "scheduler", FakeHealthScheduler())
     monkeypatch.setattr(
         scheduler_module,
-        "get_all_active_reminders",
+        "fetch_active_reminders",
         lambda: [object(), object()],
     )
     monkeypatch.setattr(scheduler_module, "count_active_chats", lambda: 1)

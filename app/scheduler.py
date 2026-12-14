@@ -40,6 +40,7 @@ from app.constants import (
     REMINDER_KIND_WEATHER,
 )
 from app.database import (
+    apply_chat_membership,
     cancel_reminder_delivery_occurrence,
     claim_reminder_delivery_occurrence,
     count_active_chats,
@@ -50,10 +51,13 @@ from app.database import (
     delete_prepared_weather_report,
     enqueue_reminder_message_deletion,
     fail_reminder_delivery_occurrence,
+    fetch_active_reminders,
     finalize_reminder_delivery_occurrence,
     get_active_reminder_from_db,
+    get_active_reminders_for_chat,
     get_all_active_reminders,
     get_all_active_weather_reminders,
+    get_chat_delivery_membership,
     get_due_reminder_delivery_occurrences,
     get_due_reminder_message_deletions,
     get_prepared_weather_report,
@@ -74,6 +78,7 @@ from app.schedule_calculations import (
     get_equivalent_occurrence_times,
     get_month_day_range_for_week_number,
     resolve_local_datetime,
+    resolve_once_run_at,
 )
 from app.weather_service import WeatherServiceError, build_weather_report
 
@@ -184,7 +189,7 @@ async def send_healthcheck(
     chat_id: int,
 ) -> None:
     now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    active_reminders_count = len(get_all_active_reminders())
+    active_reminders_count = len(fetch_active_reminders())
     active_chats_count = count_active_chats()
     scheduled_jobs_count = len(scheduler.get_jobs())
     scheduler_status = "running" if scheduler.running else "stopped"
@@ -1448,29 +1453,6 @@ def build_reminder_trigger_kwargs(
     raise ValueError(f"Unknown schedule_type: {schedule_type}")
 
 
-def _resolve_once_run_at(
-    start_at: datetime,
-    job_timezone: ZoneInfo,
-    tracking_started_at_utc: datetime | None,
-) -> datetime:
-    first = resolve_local_datetime(start_at, job_timezone)
-    if tracking_started_at_utc is None or start_at.tzinfo is None:
-        return first
-
-    # A stored offset can identify the second fold. Keep it when the first
-    # occurrence was already past at the start of this reminder revision.
-    stored = start_at.astimezone(job_timezone)
-    if (
-        stored.fold == 1
-        and stored.replace(tzinfo=None) == start_at.replace(tzinfo=None)
-        and first.astimezone(timezone.utc)
-        < tracking_started_at_utc
-        <= stored.astimezone(timezone.utc)
-    ):
-        return stored
-    return first
-
-
 def build_reminder_trigger(
     *,
     schedule_type: str,
@@ -1486,7 +1468,7 @@ def build_reminder_trigger(
     job_timezone = ZoneInfo(timezone_name or APP_TIMEZONE_NAME)
     if schedule_type == "once":
         return DateTrigger(
-            run_date=_resolve_once_run_at(
+            run_date=resolve_once_run_at(
                 start_at, job_timezone, tracking_started_at_utc
             ),
             timezone=job_timezone,
@@ -1554,6 +1536,8 @@ def get_latest_unhandled_run_at(
     *,
     now: datetime,
 ) -> datetime | None:
+    if reminder.delivery_paused:
+        return None
     now_utc = ensure_timezone_aware(now, "UTC").astimezone(timezone.utc)
     trigger = build_reminder_trigger(
         schedule_type=reminder.schedule_type,
@@ -1570,11 +1554,17 @@ def get_latest_unhandled_run_at(
     if reminder.last_handled_scheduled_for_utc is None:
         lower_bound = reminder.delivery_tracking_started_at_utc.astimezone(timezone.utc)
         lower_bound_is_inclusive = True
-        search_from = lower_bound - timedelta(microseconds=1)
     else:
         lower_bound = get_effective_handled_scheduled_for(reminder)
         lower_bound_is_inclusive = False
-        search_from = lower_bound + timedelta(microseconds=1)
+
+    resumed_at = reminder.delivery_resumed_at_utc
+    if resumed_at is not None and resumed_at >= lower_bound:
+        lower_bound = resumed_at
+        lower_bound_is_inclusive = False
+
+    step = timedelta(microseconds=1)
+    search_from = lower_bound - step if lower_bound_is_inclusive else lower_bound + step
 
     fire_time = trigger.get_next_fire_time(None, search_from)
     latest_run_at: datetime | None = None
@@ -1665,6 +1655,8 @@ def _get_next_run_at_after_handled(
     handled = get_effective_handled_scheduled_for(reminder)
     if handled is not None:
         lower_bound = max(lower_bound, handled)
+    if reminder.delivery_resumed_at_utc is not None:
+        lower_bound = max(lower_bound, reminder.delivery_resumed_at_utc)
     if lower_bound == datetime.max.replace(tzinfo=timezone.utc):
         return None
     next_run_at = get_next_run_at_for_schedule(
@@ -1690,6 +1682,7 @@ def schedule_reminder(
     *,
     bot: Bot,
     reminder_id: int,
+    chat_id: int | None = None,
     schedule_type: str,
     start_at: datetime,
     interval_days: int | None = None,
@@ -1726,6 +1719,12 @@ def schedule_reminder(
     )
     with get_reminder_mutation_lock(reminder_id):
         current_job = scheduler.get_job(str(reminder_id))
+        if chat_id is not None:
+            membership = get_chat_delivery_membership(chat_id)
+            if membership is not None and not membership["is_member"]:
+                if current_job is not None:
+                    scheduler.remove_job(str(reminder_id))
+                return
         current_revision = get_scheduled_reminder_revision(current_job)
         if current_revision is not None and current_revision > reminder_revision:
             LOGGER.warning(
@@ -1754,6 +1753,7 @@ def schedule_reminder_data(
     schedule_reminder(
         bot=bot,
         reminder_id=reminder.id,
+        chat_id=reminder.chat_id,
         schedule_type=reminder.schedule_type,
         start_at=reminder.start_at,
         interval_days=reminder.interval_days,
@@ -1777,19 +1777,23 @@ def reconcile_reminder_job(
     reminder_id = reminder.id
     with get_reminder_mutation_lock(reminder_id):
         canonical_row = get_active_reminder_from_db(reminder_id)
+        canonical_reminder = (
+            build_reminder_read_data(canonical_row)
+            if canonical_row is not None
+            else None
+        )
         current_job = scheduler.get_job(str(reminder_id))
-        if canonical_row is None:
+        if canonical_reminder is None or canonical_reminder.delivery_paused:
             if current_job is None:
                 return False
             scheduler.remove_job(str(reminder_id))
             LOGGER.info(
-                "Removed job for inactive reminder: reminder_id=%s previous_name=%s",
+                "Removed reminder job: reminder_id=%s previous_name=%s",
                 reminder_id,
                 getattr(current_job, "name", None),
             )
             return True
 
-        canonical_reminder = build_reminder_read_data(canonical_row)
         current_job_revision = get_scheduled_reminder_revision(current_job)
         if (
             current_job_revision is not None
@@ -1807,9 +1811,15 @@ def reconcile_reminder_job(
             return False
 
         expected_name = f"{REMINDER_JOB_NAME_PREFIX}{canonical_reminder.revision}"
+        resumed_at = canonical_reminder.delivery_resumed_at_utc
+        job_run_time = getattr(current_job, "next_run_time", None)
         if (
             current_job is not None
             and getattr(current_job, "name", None) == expected_name
+            and (
+                resumed_at is None
+                or (job_run_time is not None and job_run_time > resumed_at)
+            )
         ):
             return False
 
@@ -1836,6 +1846,57 @@ def reconcile_reminder_job(
             next_run_time.isoformat(timespec="seconds"),
         )
         return True
+
+
+async def update_chat_reminder_membership(
+    bot: Bot,
+    chat_id: int,
+    *,
+    is_member: bool,
+    event_at: datetime,
+    update_id: int,
+) -> None:
+    now = datetime.now(timezone.utc)
+    changed = await asyncio.to_thread(
+        apply_chat_membership,
+        chat_id,
+        is_member=is_member,
+        event_at=event_at,
+        update_id=update_id,
+        resume_at=now,
+    )
+    if changed:
+        await reconcile_chat_reminder_jobs(bot, chat_id, now=now)
+
+
+async def reconcile_chat_reminder_jobs(
+    bot: Bot,
+    chat_id: int,
+    *,
+    now: datetime,
+) -> None:
+    rows = await asyncio.to_thread(get_active_reminders_for_chat, chat_id)
+    _reconcile_reminder_rows(bot, rows, now=now)
+
+
+async def prepare_future_reminder_jobs(bot: Bot) -> None:
+    rows = await asyncio.to_thread(get_all_active_reminders)
+    _reconcile_reminder_rows(bot, rows, now=datetime.now(timezone.utc))
+
+
+def _reconcile_reminder_rows(
+    bot: Bot, rows: list[sqlite3.Row], *, now: datetime
+) -> None:
+    for row in rows:
+        try:
+            reconcile_reminder_job(bot, build_reminder_read_data(row), now=now)
+        except Exception as error:
+            log_restoration_error(
+                reminder_id=get_restore_row_value(row, "id"),
+                chat_id=get_restore_row_value(row, "chat_id"),
+                stage="future_job_reconciliation",
+                error=error,
+            )
 
 
 def schedule_reminder_delivery_worker(bot: Bot) -> None:
@@ -2169,7 +2230,7 @@ async def _restore_once_reminder(
         stats.record_delivery_outcome(outcome)
         return
 
-    start_at_utc = _resolve_once_run_at(
+    start_at_utc = resolve_once_run_at(
         reminder.start_at,
         ZoneInfo(reminder.timezone_name),
         reminder.delivery_tracking_started_at_utc,

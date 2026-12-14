@@ -1,8 +1,10 @@
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.config import DB_PATH
 from app.constants import (
@@ -15,12 +17,16 @@ from app.constants import (
     REMINDER_KIND_WEATHER,
 )
 from app.database_schema import initialize_database_schema
+from app.reminder_mapping import get_timezone_name_from_row, parse_utc_datetime
+from app.schedule_calculations import resolve_once_run_at
 
 UTC = timezone.utc
+LOGGER = logging.getLogger(__name__)
 WEATHER_LOCATION_CACHE_RETENTION = timedelta(days=30)
 _REQUIRED_DATABASE_HEALTH_QUERIES = (
     "SELECT 1 FROM reminders LIMIT 1",
     "SELECT 1 FROM chat_settings LIMIT 1",
+    "SELECT 1 FROM chat_delivery_membership LIMIT 1",
     "SELECT 1 FROM reminder_completion_occurrences LIMIT 1",
     "SELECT 1 FROM reminder_delivery_occurrences LIMIT 1",
 )
@@ -296,8 +302,8 @@ def get_reminder_idempotency_record(
         existing = connection.execute(
             """
             SELECT id, client_request_hash, client_request_status,
-                   status AS reminder_status, revision
-            FROM reminders
+                   status AS reminder_status, revision, COALESCE(is_member = 0, 0) AS delivery_paused
+            FROM reminders LEFT JOIN chat_delivery_membership USING (chat_id)
             WHERE chat_id = ? AND client_request_id = ?
             """,
             (chat_id, client_request_id),
@@ -314,6 +320,7 @@ def get_reminder_idempotency_record(
         "client_request_status": existing["client_request_status"],
         "reminder_status": str(existing["reminder_status"]),
         "revision": int(existing["revision"]),
+        "delivery_paused": bool(existing["delivery_paused"]),
     }
 
 
@@ -467,13 +474,20 @@ def update_reminder_in_db(
     return cursor.rowcount > 0
 
 
+_SELECT_REMINDERS = f"""
+    SELECT {REMINDER_COLUMNS},
+           COALESCE(is_member = 0, 0) AS delivery_paused,
+           resumed_at_utc AS delivery_resumed_at_utc
+    FROM reminders LEFT JOIN chat_delivery_membership USING (chat_id)
+"""
+
+
 def fetch_active_reminders(
     where_sql: str = "",
     params: tuple[Any, ...] = (),
 ) -> list[sqlite3.Row]:
     query = f"""
-        SELECT {REMINDER_COLUMNS}
-        FROM reminders
+        {_SELECT_REMINDERS}
         WHERE status = 'active'
         {where_sql}
         ORDER BY id ASC
@@ -505,12 +519,12 @@ def get_active_reminders_for_chat(chat_id: int) -> list[sqlite3.Row]:
 
 
 def get_all_active_reminders() -> list[sqlite3.Row]:
-    return fetch_active_reminders()
+    return fetch_active_reminders("AND COALESCE(is_member, 1) = 1")
 
 
 def get_all_active_weather_reminders() -> list[sqlite3.Row]:
     return fetch_active_reminders(
-        "AND reminder_kind = ?",
+        "AND reminder_kind = ? AND COALESCE(is_member, 1) = 1",
         (REMINDER_KIND_WEATHER,),
     )
 
@@ -683,6 +697,159 @@ def set_chat_timezone(chat_id: int, timezone: str) -> None:
                 now,
             ),
         )
+
+
+def get_chat_delivery_membership(chat_id: int) -> sqlite3.Row | None:
+    with get_connection() as connection:
+        return connection.execute(
+            """
+            SELECT is_member, event_at_utc, update_id, resumed_at_utc
+            FROM chat_delivery_membership WHERE chat_id = ?
+            """,
+            (chat_id,),
+        ).fetchone()
+
+
+def list_paused_reminder_chats() -> list[sqlite3.Row]:
+    with get_connection() as connection:
+        return connection.execute(
+            """
+            SELECT chat_id, event_at_utc, update_id FROM chat_delivery_membership AS m
+            WHERE m.chat_id < 0 AND m.is_member = 0 AND EXISTS (
+                SELECT 1 FROM reminders r WHERE r.chat_id = m.chat_id AND r.status = 'active'
+            )
+            """
+        ).fetchall()
+
+
+def resume_chat_if_still_paused(
+    chat_id: int,
+    *,
+    event_at_utc: str,
+    update_id: int,
+    resume_at: datetime,
+) -> bool:
+    resumed_utc = format_utc_datetime(resume_at)
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
+            """
+            UPDATE chat_delivery_membership SET is_member = 1, resumed_at_utc = ?
+            WHERE chat_id = ? AND is_member = 0 AND event_at_utc = ? AND update_id = ?
+            """,
+            (resumed_utc, chat_id, event_at_utc, update_id),
+        )
+        if cursor.rowcount == 0:
+            return False
+        _close_obsolete_chat_deliveries(connection, chat_id, resumed_utc, resumed_utc)
+        _mark_once_reminders_missed_through(connection, chat_id, resume_at)
+        return True
+
+
+def apply_chat_membership(
+    chat_id: int,
+    *,
+    is_member: bool,
+    event_at: datetime,
+    update_id: int,
+    resume_at: datetime | None = None,
+) -> bool:
+    """Apply a confirmed membership transition and retire obsolete work atomically."""
+    event_utc = format_utc_datetime(event_at)
+    resumed_at = max(event_at, resume_at or event_at) if is_member else None
+    resumed_utc = format_utc_datetime(resumed_at) if resumed_at is not None else None
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
+            """
+            INSERT INTO chat_delivery_membership (
+                chat_id, is_member, event_at_utc, update_id, resumed_at_utc
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                is_member = excluded.is_member,
+                event_at_utc = excluded.event_at_utc,
+                update_id = excluded.update_id,
+                resumed_at_utc = excluded.resumed_at_utc
+            WHERE (excluded.event_at_utc, excluded.update_id) >
+                  (chat_delivery_membership.event_at_utc, chat_delivery_membership.update_id)
+            """,
+            (chat_id, int(is_member), event_utc, update_id, resumed_utc),
+        )
+        if cursor.rowcount == 0:
+            return False
+
+        _close_obsolete_chat_deliveries(
+            connection, chat_id, resumed_utc or event_utc, resumed_utc
+        )
+        if resumed_at is not None:
+            _mark_once_reminders_missed_through(connection, chat_id, resumed_at)
+        return True
+
+
+def _close_obsolete_chat_deliveries(
+    connection: sqlite3.Connection, chat_id: int, now_utc: str, through_utc: str | None
+) -> None:
+    connection.execute(
+        """
+        UPDATE reminder_delivery_occurrences
+        SET status = 'cancelled', claim_token = NULL, claimed_at_utc = NULL,
+            next_attempt_at_utc = NULL, updated_at_utc = ?
+        WHERE chat_id = ? AND status = 'pending'
+          AND (? IS NULL OR scheduled_for_utc <= ?)
+        """,
+        (now_utc, chat_id, through_utc, through_utc),
+    )
+    # A 'completing' occurrence already records the user's confirmation.
+    # If its final message was sent, normal finalization only updates SQLite.
+    connection.execute(
+        """
+        UPDATE reminder_completion_occurrences
+        SET status = CASE WHEN status = 'completing' THEN 'completed' ELSE 'cancelled' END,
+            completion_delivery_status = NULL, next_repeat_at_utc = NULL,
+            delivery_claim_token = NULL, delivery_claimed_at_utc = NULL,
+            completion_claim_token = NULL, completion_claimed_at_utc = NULL,
+            completion_next_attempt_at_utc = NULL, updated_at_utc = ?
+        WHERE chat_id = ? AND (
+            status IN ('pending', 'active') OR
+            (status = 'completing' AND completion_message_id IS NULL)
+        ) AND (? IS NULL OR scheduled_for_utc <= ?)
+        """,
+        (now_utc, chat_id, through_utc, through_utc),
+    )
+
+
+def _mark_once_reminders_missed_through(
+    connection: sqlite3.Connection, chat_id: int, cutoff: datetime
+) -> None:
+    rows = connection.execute(
+        """
+        SELECT id, start_at, timezone, delivery_tracking_started_at_utc
+        FROM reminders WHERE chat_id = ? AND status = 'active' AND schedule_type = 'once'
+        """,
+        (chat_id,),
+    ).fetchall()
+    for row in rows:
+        try:
+            run_at = resolve_once_run_at(
+                datetime.fromisoformat(row["start_at"]),
+                ZoneInfo(get_timezone_name_from_row(row["timezone"])),
+                parse_utc_datetime(row["delivery_tracking_started_at_utc"]),
+            )
+        except (ValueError, TypeError, OverflowError, ZoneInfoNotFoundError) as error:
+            LOGGER.warning(
+                "Could not resolve once reminder on bot return: reminder_id=%s error_type=%s",
+                row["id"],
+                type(error).__name__,
+            )
+            continue
+        if run_at.astimezone(UTC) <= cutoff.astimezone(UTC):
+            connection.execute(
+                """
+                UPDATE reminders SET status = 'missed', last_handled_scheduled_for_utc = ?
+                WHERE id = ?
+                """,
+                (format_utc_datetime(run_at), row["id"]),
+            )
 
 
 def save_tma_button_refresh(
@@ -1083,6 +1250,19 @@ def _reconcile_equivalent_pending_deliveries(
         )
 
 
+def _chat_allows_occurrence(
+    connection: sqlite3.Connection, chat_id: int, scheduled_for: str
+) -> bool:
+    blocked = connection.execute(
+        """
+        SELECT 1 FROM chat_delivery_membership
+        WHERE chat_id = ? AND (is_member = 0 OR resumed_at_utc >= ?)
+        """,
+        (chat_id, scheduled_for),
+    ).fetchone()
+    return blocked is None
+
+
 def claim_reminder_delivery_occurrence(
     *,
     reminder_id: int,
@@ -1121,6 +1301,10 @@ def claim_reminder_delivery_occurrence(
             """,
             (reminder_id,),
         ).fetchone()
+        if reminder is not None and not _chat_allows_occurrence(
+            connection, reminder["chat_id"], scheduled_for
+        ):
+            return {"outcome": "inactive"}
         occurrence_where = f"""
             reminder_id = ? AND reminder_revision = ?
             AND scheduled_for_utc IN ({", ".join("?" for _ in scheduled_keys)})
@@ -1676,7 +1860,7 @@ COMPLETION_OCCURRENCE_COLUMNS = """
 def get_reminder_from_db(reminder_id: int) -> sqlite3.Row | None:
     with get_connection() as connection:
         return connection.execute(
-            f"SELECT {REMINDER_COLUMNS} FROM reminders WHERE id = ?",
+            f"{_SELECT_REMINDERS} WHERE id = ?",
             (reminder_id,),
         ).fetchone()
 
@@ -1819,6 +2003,10 @@ def claim_completion_occurrence_delivery(
             """,
             (reminder_id,),
         ).fetchone()
+        if reminder is not None and not _chat_allows_occurrence(
+            connection, reminder["chat_id"], scheduled_for
+        ):
+            return {"outcome": "inactive"}
         occurrence_where = f"""
             reminder_id = ? AND reminder_revision = ?
             AND scheduled_for_utc IN ({", ".join("?" for _ in scheduled_keys)})

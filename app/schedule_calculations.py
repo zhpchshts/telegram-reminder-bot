@@ -50,6 +50,29 @@ def resolve_local_datetime(
     return roundtrip(upper)
 
 
+def resolve_once_run_at(
+    start_at: datetime,
+    job_timezone: ZoneInfo,
+    tracking_started_at_utc: datetime | None,
+) -> datetime:
+    first = resolve_local_datetime(start_at, job_timezone)
+    if tracking_started_at_utc is None or start_at.tzinfo is None:
+        return first
+
+    # A stored offset can identify the second fold. Keep it when the first
+    # occurrence was already past at the start of this reminder revision.
+    stored = start_at.astimezone(job_timezone)
+    if (
+        stored.fold == 1
+        and stored.replace(tzinfo=None) == start_at.replace(tzinfo=None)
+        and first.astimezone(datetime_timezone.utc)
+        < tracking_started_at_utc
+        <= stored.astimezone(datetime_timezone.utc)
+    ):
+        return stored
+    return first
+
+
 def get_equivalent_occurrence_times(
     reminder: ReminderReadData, scheduled_for_utc: datetime
 ) -> tuple[datetime, ...]:

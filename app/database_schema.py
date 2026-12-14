@@ -50,6 +50,17 @@ def initialize_database_schema(
     )
     connection.execute(
         """
+            CREATE TABLE IF NOT EXISTS chat_delivery_membership (
+                chat_id INTEGER PRIMARY KEY,
+                is_member INTEGER NOT NULL,
+                event_at_utc TEXT NOT NULL,
+                update_id INTEGER NOT NULL,
+                resumed_at_utc TEXT
+            )
+            """
+    )
+    connection.execute(
+        """
             CREATE TABLE IF NOT EXISTS tma_button_refreshes (
                 chat_id INTEGER NOT NULL,
                 message_id INTEGER NOT NULL,

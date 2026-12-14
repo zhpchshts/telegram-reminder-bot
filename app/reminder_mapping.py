@@ -74,6 +74,12 @@ def build_reminder_read_data(reminder: Any) -> ReminderReadData:
         delivery_tracking_started_at_utc=parse_utc_datetime(
             reminder["delivery_tracking_started_at_utc"]
         ),
+        delivery_paused=get_bool_from_row(
+            get_optional_row_value(reminder, "delivery_paused")
+        ),
+        delivery_resumed_at_utc=parse_optional_utc_datetime(
+            get_optional_row_value(reminder, "delivery_resumed_at_utc")
+        ),
         last_handled_scheduled_for_utc=parse_optional_utc_datetime(
             reminder["last_handled_scheduled_for_utc"]
         ),

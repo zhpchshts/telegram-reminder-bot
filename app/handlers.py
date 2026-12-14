@@ -4,11 +4,13 @@ from time import time
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Router
-from aiogram.filters import Command
+from aiogram.filters import IS_MEMBER, Command
 from aiogram.types import (
+    ChatMemberUpdated,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
     Message,
+    Update,
 )
 
 from app.constants import TIMEZONE_LOOKUP_URL, WEEKDAY_HELP
@@ -40,6 +42,7 @@ from app.reminder_service import (
     get_chat_timezone_name,
     set_chat_timezone_for_chat,
 )
+from app.scheduler import update_chat_reminder_membership
 from app.tma_buttons import (
     build_tma_keyboard,
     build_tma_launch_url,
@@ -52,6 +55,21 @@ TMA_LAUNCH_LINK_NOTICE = (
     "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
 )
 ParseCommand = Callable[[str | None, str], ReminderParseResult]
+
+
+@router.my_chat_member()
+async def bot_membership_changed(
+    event: ChatMemberUpdated, bot: Bot, event_update: Update
+) -> None:
+    is_member = IS_MEMBER.check(member=event.new_chat_member)
+    if IS_MEMBER.check(member=event.old_chat_member) != is_member:
+        await update_chat_reminder_membership(
+            bot,
+            event.chat.id,
+            is_member=is_member,
+            event_at=event.date,
+            update_id=event_update.update_id,
+        )
 
 
 def is_plain_reply_message(message: Message) -> bool:

@@ -1001,6 +1001,10 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   font-size: 14px;
 }
 
+.reminders-card {
+  margin-bottom: 14px;
+}
+
 .reminders-card .card-heading {
   align-items: center;
 }
@@ -1022,15 +1026,6 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   background: var(--surface-strong);
   box-shadow: var(--shadow-soft);
   overflow: visible;
-}
-
-.reminder-card::before {
-  content: "";
-  position: absolute;
-  inset: 14px auto 14px 0;
-  width: 4px;
-  border-radius: 0 999px 999px 0;
-  background: var(--accent);
 }
 
 .reminder-content-button {
@@ -1075,6 +1070,10 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   font-size: 14px;
   font-weight: 680;
   line-height: 1.4;
+}
+
+.reminder-title + .reminder-next-run {
+  font-weight: 500;
 }
 
 .reminder-last-sent,

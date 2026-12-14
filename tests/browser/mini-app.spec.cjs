@@ -374,6 +374,7 @@ test('bootstrap service failure can be retried without leaving loading controls 
   await page.goto(appUrl(fixture));
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
   await expect(page.locator('#retry-bootstrap-button')).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Скопировать /app' })).toBeHidden();
   await page.locator('#retry-bootstrap-button').click();
   await expect(page.locator('#list-screen')).toBeVisible();
   await expect(page.locator('#create-reminder-button')).toBeEnabled();
@@ -392,21 +393,84 @@ test('expired bootstrap session explains reopening Telegram', async ({ page, fix
   await page.goto(appUrl(fixture));
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
   await expect(page.locator('#fatal-error-message')).toContainText('Открой Незабудку заново');
+  await expect(page.getByRole('button', { name: 'Повторить' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Скопировать /app' })).toBeHidden();
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
 });
 
-test('expired launch link explains getting a fresh button in the required chat', async ({ page, fixture }) => {
+async function openExpiredLaunch(page, fixture) {
   fixture.store.queueFault('GET', '/api/tma/bootstrap', { status: 401, body: { detail: 'TMA launch token is expired.' } });
   await page.goto(appUrl(fixture));
-  await expect(page.locator('#fatal-error-screen')).toBeVisible();
-  const message = page.locator('#fatal-error-message');
-  await expect(message).toContainText('Срок действия ссылки истёк.');
-  await expect(message).toContainText('Отправь /app в нужном Telegram-чате, чтобы получить свежую кнопку');
+  await expect(page.locator('#expired-link-screen')).toBeVisible();
+  await expect(page.locator('#fatal-error-screen')).toBeHidden();
+}
+
+test('expired launch link copies the command and explains the next steps', async ({ page, fixture }) => {
+  await page.addInitScript(() => {
+    window.copiedCommands = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text) => { window.copiedCommands.push(text); } },
+    });
+  });
+  await openExpiredLaunch(page, fixture);
+
+  const screen = page.locator('#expired-link-screen');
+  await expect(screen.getByRole('heading', { name: 'Срок действия ссылки истёк', exact: true })).toBeVisible();
+  const copy = screen.getByRole('button', { name: 'Скопировать /app', exact: true });
+  await expect(copy).toBeVisible();
+  const hint = screen.getByText('Вернись в нужный чат, вставь команду и отправь. В ответе бота нажми «Открыть Незабудку».', { exact: true });
+  await expect(hint).toBeVisible();
+  const buttonBounds = await copy.boundingBox();
+  expect((await hint.boundingBox()).y).toBeGreaterThanOrEqual(buttonBounds.y + buttonBounds.height);
+  await expect(screen.getByRole('button', { name: 'Повторить' })).toBeHidden();
+  await expect(screen.locator('#app-command-manual')).toBeHidden();
+
+  const details = screen.locator('details').filter({ hasText: 'Почему ссылка истекла и что будет дальше' });
+  const summary = details.locator('summary');
+  await expect(summary).toHaveText('Почему ссылка истекла и что будет дальше');
+  const expiry = details.getByText('Ссылка действует 7 дней с момента создания.', { exact: false });
+  const renewal = details.getByText('Каждые 6 дней Незабудка обновляет ссылку прямо в его кнопке.', { exact: false });
+  await expect(details).toHaveJSProperty('open', false);
+  await expect(expiry).toBeHidden();
+  await expect(renewal).toBeHidden();
+  await summary.click();
+  await expect(details).toHaveJSProperty('open', true);
+  await expect(expiry).toBeVisible();
+  await expect(renewal).toBeVisible();
+  await expect(renewal).toContainText('В пересланной копии ссылка останется прежней.');
+  await summary.click();
+  await expect(details).toHaveJSProperty('open', false);
+
+  await copy.click();
+  await expect(screen.getByRole('status')).toContainText(/скопирован/i);
+  expect(await page.evaluate(() => window.copiedCommands)).toEqual(['/app']);
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(await page.evaluate(() => typeof window.Telegram)).toBe('undefined');
-  expect(fixture.store.requests.filter((entry) => entry.method !== 'GET')).toHaveLength(0);
+  expect(fixture.store.requests.map(({ method, pathname }) => [method, pathname])).toEqual([['GET', '/api/tma/bootstrap']]);
 });
+
+for (const clipboardState of ['unavailable', 'denied']) {
+  test(`expired launch link offers manual copy when the clipboard is ${clipboardState}`, async ({ page, fixture }) => {
+    await page.addInitScript((state) => {
+      const clipboard = state === 'unavailable' ? undefined : {
+        writeText: async () => { throw new DOMException('Copy denied', 'NotAllowedError'); },
+      };
+      Object.defineProperty(navigator, 'clipboard', { value: clipboard });
+    }, clipboardState);
+    await openExpiredLaunch(page, fixture);
+    const screen = page.locator('#expired-link-screen');
+    await screen.getByRole('button', { name: 'Скопировать /app' }).click();
+    const manual = screen.locator('#app-command-manual');
+    await expect(manual).toBeVisible();
+    await expect(manual).toHaveValue('/app');
+    await expect(manual).toHaveJSProperty('readOnly', true);
+    await expect(manual).toBeFocused();
+    expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe('/app');
+    await expect(screen.getByRole('status')).toContainText(/вручную/i);
+    expect(requests(fixture, 'GET', '/api/tma/bootstrap')).toHaveLength(1);
+  });
+}
 
 test('bootstrap 403 explains the required chat without exposing backend details', async ({ page, fixture }) => {
   const backendDetail = 'Synthetic backend diagnostic: signed chat differs from launch context.';

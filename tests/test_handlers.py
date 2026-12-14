@@ -742,7 +742,7 @@ def test_app_command_sends_direct_link_button(
     answer_text, kwargs = message.answers[0]
     assert answer_text == (
         "Открой Незабудку для управления напоминаниями:\n\n"
-        "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
+        "Каждая ссылка действует 7 дней. Бот обновляет её в этой кнопке каждые 6 дней."
     )
 
     reply_markup = kwargs["reply_markup"]

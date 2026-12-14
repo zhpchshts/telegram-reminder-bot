@@ -12,8 +12,14 @@ from app.tma_launch import (
 )
 
 SECRET = "test-secret"
-# Fixed canonical JSON/HMAC-SHA256/base32 vector, generated without app helpers.
+# Fixed canonical JSON/HMAC-SHA256/base32 vectors, generated without app helpers.
 SIGNED_LAUNCH_TOKEN = (
+    "PMRHAYLZNRXWCZBCHJ5SEY3IMF2F62LEEI5C2MJQGAWCEY3IMF2F65DJORWGKIR2EJEG"
+    "63LFEIWCEY3IMF2F65DZOBSSEORCON2XAZLSM5ZG65LQEIWCEZLYOBUXEZLTL5QXIIR2"
+    "GE3TAMBQGAYDANRQFQRHMIR2GJ6SYITTNFTW4YLUOVZGKIR2EJ3DE6CRII3G2ULTGRKH"
+    "AODHMZLVEWJXJFSE6UJRNZ4UURKBOFWGWUBYNM3WSVCDKFFXOWJCPU"
+)
+LEGACY_SIGNED_LAUNCH_TOKEN = (
     "PMRHAYLZNRXWCZBCHJ5SEY3IMF2F62LEEI5C2MJQGAWCEY3IMF2F65DJORWGKIR2"
     "EJEG63LFEIWCEY3IMF2F65DZOBSSEORCON2XAZLSM5ZG65LQEIWCEZLYOBUXEZLTL5QX"
     "IIR2GE3TAMBQGAYDANRQPUWCE43JM5XGC5DVOJSSEORCGFGGO3SEONMF6VKOMV3DMMRY"
@@ -124,12 +130,15 @@ def test_create_tma_launch_token_without_chat_title() -> None:
     )
 
 
-def test_validate_tma_launch_token_rejects_tampered_token() -> None:
-    envelope = json.loads(
-        base64.b32decode(SIGNED_LAUNCH_TOKEN + "=" * (-len(SIGNED_LAUNCH_TOKEN) % 8))
-    )
-    # Keep valid JSON and the original signature, changing only the signed chat.
-    envelope["payload"]["chat_id"] = -200
+@pytest.mark.parametrize(
+    ("original", "altered_payload"),
+    [(SIGNED_LAUNCH_TOKEN, {"chat_id": -200}), (LEGACY_SIGNED_LAUNCH_TOKEN, {"v": 2})],
+)
+def test_validate_tma_launch_token_rejects_tampered_token(
+    original: str, altered_payload: dict[str, int]
+) -> None:
+    envelope = json.loads(base64.b32decode(original + "=" * (-len(original) % 8)))
+    envelope["payload"].update(altered_payload)
     tampered_token = (
         base64.b32encode(
             json.dumps(envelope, separators=(",", ":"), sort_keys=True).encode()
@@ -178,7 +187,7 @@ def test_create_tma_launch_token_rejects_invalid_chat_id() -> None:
     assert str(error.value) == "chat_id must be an integer."
 
 
-def test_tma_launch_token_default_lifetime_is_30_days() -> None:
+def test_tma_launch_token_default_lifetime_is_7_days() -> None:
     now = 1_700_000_000
     token = create_tma_launch_token(
         chat_id=123,
@@ -187,16 +196,29 @@ def test_tma_launch_token_default_lifetime_is_30_days() -> None:
         now=now,
     )
 
-    validate_tma_launch_token(token, secret=SECRET, now=now + 30 * 24 * 60 * 60)
+    validate_tma_launch_token(token, secret=SECRET, now=now + 7 * 24 * 60 * 60)
 
     with pytest.raises(TmaLaunchTokenError) as error:
         validate_tma_launch_token(
             token,
             secret=SECRET,
-            now=now + 30 * 24 * 60 * 60 + 1,
+            now=now + 7 * 24 * 60 * 60 + 1,
         )
 
     assert str(error.value) == "TMA launch token is expired."
+
+
+def test_previous_shared_link_expires_seven_days_after_original_issue() -> None:
+    # The unversioned vector contains the original signed 30-day expiry.
+    issued_at = 1_700_000_060 - 30 * 24 * 60 * 60
+    last_valid_second = issued_at + 7 * 24 * 60 * 60
+    assert validate_tma_launch_token(
+        LEGACY_SIGNED_LAUNCH_TOKEN, secret=SECRET, now=last_valid_second
+    ) == TmaLaunchContext(chat_id=-100, chat_type="supergroup", chat_title="Home")
+    with pytest.raises(TmaLaunchTokenError, match="TMA launch token is expired"):
+        validate_tma_launch_token(
+            LEGACY_SIGNED_LAUNCH_TOKEN, secret=SECRET, now=last_valid_second + 1
+        )
 
 
 @pytest.mark.parametrize("chat_title", ["Я" * 128, "😀" * 128])

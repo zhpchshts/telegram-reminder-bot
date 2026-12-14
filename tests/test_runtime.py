@@ -131,10 +131,13 @@ def test_create_bot_runtime_requires_configured_bot_token(
         create_bot_runtime(fastapi_app=FastAPI())
 
 
-def test_overdue_app_button_is_refreshed_in_place_after_restart(monkeypatch) -> None:
+@pytest.mark.parametrize("hours_since_issue", [6 * 24 + 1, 8 * 24])
+def test_overdue_app_button_is_refreshed_in_place_after_restart(
+    monkeypatch, hours_since_issue
+) -> None:
     database.init_db()
     day = 24 * 60 * 60
-    original_issue_time = int(time()) - 31 * day
+    original_issue_time = int(time()) - hours_since_issue * 3600
     monkeypatch.setattr(handlers, "time", lambda: original_issue_time)
     chat = SimpleNamespace(id=-100123, type="supergroup", title="Семья")
     bot = SimpleNamespace(token="synthetic-signing-key")
@@ -146,12 +149,17 @@ def test_overdue_app_button_is_refreshed_in_place_after_restart(monkeypatch) -> 
         await handlers.app_command(command)
         old_keyboard = command.answer.await_args.kwargs["reply_markup"]
         old_url = old_keyboard.inline_keyboard[0][0].url
-        with pytest.raises(TmaLaunchTokenError, match="expired"):
-            validate_tma_launch_token(
-                old_url.removeprefix(handlers.TMA_DIRECT_URL), secret=bot.token
+        old_token = old_url.removeprefix(handlers.TMA_DIRECT_URL)
+        if hours_since_issue > 7 * 24:
+            with pytest.raises(TmaLaunchTokenError, match="expired"):
+                validate_tma_launch_token(old_token, secret=bot.token)
+        else:
+            assert (
+                validate_tma_launch_token(old_token, secret=bot.token).chat_id
+                == chat.id
             )
         [record] = database.list_tma_button_refreshes()
-        assert record["refresh_at"] == original_issue_time + 29 * day
+        assert record["refresh_at"] == original_issue_time + 6 * day
 
         restarted = AsyncIOScheduler()
         monkeypatch.setattr(tma_buttons, "scheduler", restarted)
@@ -176,7 +184,7 @@ def test_overdue_app_button_is_refreshed_in_place_after_restart(monkeypatch) -> 
             )
             assert (context.chat_id, context.chat_type) == (chat.id, chat.type)
             [record] = database.list_tma_button_refreshes()
-            assert before_refresh <= record["refresh_at"] - 29 * day <= int(time())
+            assert before_refresh <= record["refresh_at"] - 6 * day <= int(time())
             [next_refresh] = restarted.get_jobs()
             assert next_refresh.next_run_time.timestamp() == record["refresh_at"]
             command.answer.assert_awaited_once()

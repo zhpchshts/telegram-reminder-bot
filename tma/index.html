@@ -515,6 +515,40 @@
         </section>
       </section>
 
+      <section id="expired-link-screen" class="app-screen fatal-error-screen" hidden>
+        <div class="fatal-error-card">
+          <div class="fatal-error-icon" aria-hidden="true">🌸</div>
+          <p class="eyebrow">Незабудка</p>
+          <h1 id="expired-link-title" class="screen-title" tabindex="-1">
+            Срок действия ссылки истёк
+          </h1>
+          <button id="copy-app-command" class="primary-button" type="button">
+            Скопировать /app
+          </button>
+          <p class="fatal-error-message">
+            Вернись в нужный чат, вставь команду и отправь. В ответе бота нажми
+            «Открыть Незабудку».
+            <span id="app-command-status" role="status"></span>
+          </p>
+          <input id="app-command-manual" aria-label="Команда для копирования" type="text" value="/app" readonly hidden />
+          <details class="fatal-error-details">
+            <summary>Почему ссылка истекла и что будет дальше</summary>
+            <p>
+              Ссылка действует 7 дней с момента создания. Это ограничивает время
+              доступа к напоминаниям, если ссылку переслали за пределы чата.
+              Telegram не позволяет приложению отправить /app от твоего имени,
+              поэтому команду нужно отправить самостоятельно.
+            </p>
+            <p>
+              Новое сообщение бота можно закрепить. Каждые 6 дней Незабудка
+              обновляет ссылку прямо в его кнопке. Если бот пропустит обновление,
+              он выполнит его при следующем запуске. Обычно достаточно нажимать
+              закреплённую кнопку. В пересланной копии ссылка останется прежней.
+            </p>
+          </details>
+        </div>
+      </section>
+
       <section id="fatal-error-screen" class="app-screen fatal-error-screen" hidden>
         <div class="fatal-error-card">
           <div class="fatal-error-icon" aria-hidden="true">🌸</div>

@@ -341,3 +341,17 @@ def initialize_database_schema(
             """,
         (migration_now_utc,),
     )
+
+    if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+        # An ordinary legacy deadline was issuance + 29 days. A deadline
+        # further than 29 days ahead can only be a retry; keep that deadline.
+        connection.execute(
+            """
+            UPDATE tma_button_refreshes
+            SET refresh_at = MAX(unixepoch(:now), refresh_at - (29 - 6) * 86400)
+            WHERE refresh_at > unixepoch(:now)
+              AND refresh_at <= unixepoch(:now) + 29 * 86400
+            """,
+            {"now": migration_now_utc},
+        )
+        connection.execute("PRAGMA user_version = 1")

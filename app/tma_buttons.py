@@ -15,7 +15,7 @@ from aiogram.exceptions import (
     TelegramNotFound,
     TelegramRetryAfter,
 )
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.config import TMA_DIRECT_URL
 from app.database import (
@@ -27,8 +27,14 @@ from app.scheduler import scheduler
 from app.tma_launch import create_tma_launch_token
 
 LOGGER = logging.getLogger(__name__)
-REFRESH_INTERVAL_SECONDS = 29 * 24 * 60 * 60
+REFRESH_INTERVAL_SECONDS = 6 * 24 * 60 * 60
 RETRY_DELAY_SECONDS = 60
+TMA_LAUNCH_LINK_NOTICE = (
+    "Каждая ссылка действует 7 дней. Бот обновляет её в этой кнопке каждые 6 дней."
+)
+_LEGACY_LINK_NOTICE = (
+    "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
+)
 
 
 def _can_no_longer_edit(error: Exception) -> bool:
@@ -52,6 +58,28 @@ def build_tma_keyboard(launch_url: str) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="Открыть Незабудку", url=launch_url)]
         ]
     )
+
+
+async def _update_legacy_link_notice(
+    bot: Bot, message: Message, keyboard: InlineKeyboardMarkup
+) -> None:
+    if not message.text or not message.text.endswith(f"\n\n{_LEGACY_LINK_NOTICE}"):
+        return
+    try:
+        await bot.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=message.message_id,
+            text=message.text.removesuffix(_LEGACY_LINK_NOTICE)
+            + TMA_LAUNCH_LINK_NOTICE,
+            entities=message.entities,
+            parse_mode=None,
+            link_preview_options=message.link_preview_options,
+            reply_markup=keyboard,
+        )
+    except (TelegramAPIError, ClientDecodeError) as error:
+        LOGGER.warning(
+            "Could not update Mini App button notice: %s", type(error).__name__
+        )
 
 
 def build_tma_launch_url(
@@ -133,11 +161,13 @@ class _TmaButton:
             now=issued_at,
         )
         next_attempt = issued_at + REFRESH_INTERVAL_SECONDS
+        keyboard = build_tma_keyboard(launch_url)
+        result: Message | bool | None = None
         try:
             result = await bot.edit_message_reply_markup(
                 chat_id=self.chat_id,
                 message_id=self.message_id,
-                reply_markup=build_tma_keyboard(launch_url),
+                reply_markup=keyboard,
             )
             if result is False:
                 LOGGER.warning("Telegram did not confirm the Mini App button update.")
@@ -160,6 +190,8 @@ class _TmaButton:
                 )
                 next_attempt = ceil(time()) + delay
         self.store_next(bot, next_attempt)
+        if isinstance(result, Message):
+            await _update_legacy_link_notice(bot, result, keyboard)
 
 
 def register_tma_button(

@@ -403,6 +403,11 @@ h3 {
   line-height: 1.5;
 }
 
+#app-command-status:not(:empty) {
+  display: block;
+  margin-top: 8px;
+}
+
 .fatal-error-details {
   width: 100%;
   color: var(--muted);

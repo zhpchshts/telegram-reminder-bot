@@ -8,7 +8,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-DEFAULT_TMA_LAUNCH_TOKEN_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+DEFAULT_TMA_LAUNCH_TOKEN_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+LEGACY_SHARED_TOKEN_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 MAX_TMA_LAUNCH_TOKEN_LENGTH = 512
 TMA_LAUNCH_TOKEN_PATTERN = re.compile(r"^[A-Z2-7]+$")
 
@@ -44,6 +45,7 @@ def create_tma_launch_token(
 
     current_time = int(time.time()) if now is None else now
     payload: dict[str, object] = {
+        "v": 2,
         "chat_id": chat_id,
         "chat_type": chat_type,
         "expires_at": current_time + max_age_seconds,
@@ -108,6 +110,15 @@ def validate_tma_launch_token(
     expires_at = payload.get("expires_at")
     if isinstance(expires_at, bool) or not isinstance(expires_at, int):
         raise TmaLaunchTokenError("TMA launch token is invalid.")
+
+    if "v" in payload:
+        if payload["v"] != 2:
+            raise TmaLaunchTokenError("TMA launch token is invalid.")
+    elif "user_id" not in payload:
+        # Old shared links stored only the expiry, always 30 days after issue.
+        # Earlier user-bound links already expired within a day.
+        issued_at = expires_at - LEGACY_SHARED_TOKEN_MAX_AGE_SECONDS
+        expires_at = issued_at + DEFAULT_TMA_LAUNCH_TOKEN_MAX_AGE_SECONDS
 
     current_time = int(time.time()) if now is None else now
     if expires_at < current_time:

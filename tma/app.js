@@ -190,6 +190,11 @@ const elements = {
   formScreen: byId("form-screen"),
   settingsScreen: byId("settings-screen"),
   fatalErrorScreen: byId("fatal-error-screen"),
+  expiredLinkScreen: byId("expired-link-screen"),
+  expiredLinkTitle: byId("expired-link-title"),
+  copyAppCommandButton: byId("copy-app-command"),
+  appCommandStatus: byId("app-command-status"),
+  appCommandManual: byId("app-command-manual"),
   listScreenTitle: byId("list-screen-title"),
   settingsScreenTitle: byId("settings-screen-title"),
   fatalErrorTitle: byId("fatal-error-title"),
@@ -272,7 +277,7 @@ const elements = {
   remindersList: byId("reminders-list"),
 };
 
-const SCREEN_NAMES = new Set(["list", "form", "settings", "fatal-error"]);
+const SCREEN_NAMES = new Set(["list", "form", "settings", "fatal-error", "expired-link"]);
 
 function getScreenElement(screenName) {
   return {
@@ -280,6 +285,7 @@ function getScreenElement(screenName) {
     form: elements.formScreen,
     settings: elements.settingsScreen,
     "fatal-error": elements.fatalErrorScreen,
+    "expired-link": elements.expiredLinkScreen,
   }[screenName];
 }
 
@@ -289,6 +295,7 @@ function getScreenTitle(screenName) {
     form: elements.formTitle,
     settings: elements.settingsScreenTitle,
     "fatal-error": elements.fatalErrorTitle,
+    "expired-link": elements.expiredLinkTitle,
   }[screenName];
 }
 
@@ -358,7 +365,25 @@ function setBootstrapLoading(isLoading) {
   }
 }
 
+async function copyAppCommand() {
+  const field = elements.appCommandManual;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    field.hidden = true;
+    elements.appCommandStatus.textContent = "Команда скопирована.";
+  } catch {
+    elements.appCommandStatus.textContent = "Скопируй команду вручную из поля ниже.";
+    field.hidden = false;
+    field.focus();
+    field.select();
+  }
+}
+
 function showFatalError(error) {
+  if (isExpiredLaunchTokenError(error)) {
+    showScreen("expired-link");
+    return;
+  }
   const shouldShowTechnicalDetails = !isTelegramLaunchContextError(error);
   const technicalMessage = shouldShowTechnicalDetails
     ? error?.message || "Неизвестная ошибка"
@@ -367,8 +392,6 @@ function showFatalError(error) {
 
   if (isMissingChatContextError(error)) {
     message = "Открой Незабудку из нужного Telegram-чата и попробуй ещё раз.";
-  } else if (isExpiredLaunchTokenError(error)) {
-    message = "Срок действия ссылки истёк. Отправь /app в нужном Telegram-чате, чтобы получить свежую кнопку, и открой Незабудку через неё.";
   } else if (isTelegramSessionError(error)) {
     message = "Сессия устарела. Открой Незабудку заново из Telegram-чата.";
   } else if (isTelegramLaunchContextError(error)) {
@@ -2873,6 +2896,7 @@ function handleActionBlockKeyDown(event) {
 
 on(elements.reloadButton, "click", bootstrapApp);
 on(elements.retryBootstrapButton, "click", bootstrapApp);
+on(elements.copyAppCommandButton, "click", copyAppCommand);
 on(elements.createReminderButton, "click", openCreateForm);
 on(elements.settingsButton, "click", openSettings);
 on(elements.formBackButton, "click", cancelForm);

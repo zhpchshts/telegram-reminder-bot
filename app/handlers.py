@@ -44,6 +44,7 @@ from app.reminder_service import (
 )
 from app.scheduler import update_chat_reminder_membership
 from app.tma_buttons import (
+    TMA_LAUNCH_LINK_NOTICE,
     build_tma_keyboard,
     build_tma_launch_url,
     register_tma_button,
@@ -51,9 +52,6 @@ from app.tma_buttons import (
 
 router = Router()
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
-TMA_LAUNCH_LINK_NOTICE = (
-    "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
-)
 ParseCommand = Callable[[str | None, str], ReminderParseResult]
 
 

@@ -718,6 +718,54 @@ def test_button_refreshes_are_scoped_to_chat_and_message(monkeypatch, tmp_path) 
     assert other_chat in remaining
 
 
+def test_legacy_button_deadlines_move_to_six_days_after_issue_only_once(
+    monkeypatch, tmp_path
+) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    now = 1_800_000_000
+    day = 24 * 60 * 60
+    button = {"chat_id": -100, "chat_type": "supergroup", "chat_title": "Группа"}
+    deadlines = {
+        1: now - 2 * day + 29 * day,  # Issued two days ago.
+        2: now - 9 * day + 29 * day,  # The six-day deadline has passed.
+        3: now - day,  # Already overdue under the old schedule.
+        4: now + 30 * day,  # Too far ahead to be an ordinary renewal.
+    }
+    for message_id, refresh_at in deadlines.items():
+        database.save_tma_button_refresh(
+            **button, message_id=message_id, refresh_at=refresh_at
+        )
+    with database.get_connection() as connection:
+        connection.execute("PRAGMA user_version = 0")
+
+    def initialize_at(timestamp):
+        with database.get_connection() as connection:
+            database.initialize_database_schema(
+                connection,
+                migration_now_utc=datetime.fromtimestamp(
+                    timestamp, timezone.utc
+                ).isoformat(),
+            )
+
+    initialize_at(now)
+    database.save_tma_button_refresh(**button, message_id=5, refresh_at=now + 6 * day)
+    initialize_at(now + day)
+    expected = {
+        1: now + 4 * day,
+        2: now,
+        3: now - day,
+        4: now + 30 * day,
+        5: now + 6 * day,
+    }
+    assert sorted(
+        (dict(row) for row in database.list_tma_button_refreshes()),
+        key=lambda row: row["message_id"],
+    ) == [
+        {**button, "message_id": message_id, "refresh_at": refresh_at}
+        for message_id, refresh_at in expected.items()
+    ]
+
+
 def test_init_db_adds_completion_publication_fields_without_losing_occurrence(
     monkeypatch, tmp_path
 ) -> None:

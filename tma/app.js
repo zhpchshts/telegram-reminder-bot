@@ -1663,9 +1663,7 @@ function updateRemindersCount() {
     return;
   }
 
-  const count = state.reminders.length;
-  elements.remindersCount.textContent =
-    count === 1 ? "1 активное" : `${count} активных`;
+  elements.remindersCount.textContent = String(state.reminders.length);
 }
 
 function createTextElement(tagName, className, textContent) {

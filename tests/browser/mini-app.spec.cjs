@@ -113,6 +113,8 @@ test('create, preview, edit and delete through visible controls without SDK', as
   });
   await openApp(page, fixture);
   await expect(page.locator('#reminders-list')).toContainText('Пока нет активных напоминаний');
+  const heading = page.locator('#reminders-title');
+  await expect(heading).toHaveText('Активные · 0');
   const text = '<img src=x onerror=alert(1)> & тест';
   await createDraft(page, text);
   await page.locator('#preview-button').click();
@@ -121,6 +123,7 @@ test('create, preview, edit and delete through visible controls without SDK', as
   expect(fixture.store.reminders).toHaveLength(0);
   await page.locator('#save-button').click();
   await expect(content(page)).toContainText(text);
+  await expect(heading).toHaveText('Активные · 1');
   await expect(content(page)).toBeFocused();
   const created = requests(fixture, 'POST', '/api/tma/reminders')[0];
   expect(created.idempotencyKey).toBeTruthy();
@@ -134,6 +137,7 @@ test('create, preview, edit and delete through visible controls without SDK', as
   await openDelete(page);
   await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
   await expect(card(page)).toHaveCount(0);
+  await expect(heading).toHaveText('Активные · 0');
   await expect(page.locator('#create-reminder-button')).toBeFocused();
   expect(requests(fixture, 'DELETE', '/api/tma/reminders/1')[0].query.expected_revision).toBe('2');
   expect(fixture.store.requests.every((entry) => entry.initData === INIT_DATA)).toBe(true);

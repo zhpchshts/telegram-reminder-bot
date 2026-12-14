@@ -985,18 +985,12 @@ input[type="time"]::-webkit-calendar-picker-indicator {
 }
 
 .preview-chip,
-.reminder-chip,
-.count-badge {
+.reminder-chip {
   display: inline-flex;
   width: fit-content;
   align-items: center;
   border-radius: 999px;
-  font-size: 13px;
   line-height: 1.15;
-}
-
-.preview-chip,
-.reminder-chip {
   padding: 5px 8px;
   border: 1px solid var(--border);
   background: transparent;
@@ -1008,17 +1002,6 @@ input[type="time"]::-webkit-calendar-picker-indicator {
 .preview-next {
   color: var(--muted);
   font-size: 14px;
-}
-
-.count-badge {
-  flex: 0 0 auto;
-  padding: 5px 8px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 650;
-  white-space: nowrap;
 }
 
 .reminders-card .card-heading {

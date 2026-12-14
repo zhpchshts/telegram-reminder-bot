@@ -1,11 +1,11 @@
 from collections.abc import Callable
 from datetime import datetime
+from time import time
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Router
 from aiogram.filters import Command
 from aiogram.types import (
-    InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
     Message,
@@ -40,11 +40,17 @@ from app.reminder_service import (
     get_chat_timezone_name,
     set_chat_timezone_for_chat,
 )
-from app.tma_launch import create_tma_launch_token
+from app.tma_buttons import (
+    build_tma_keyboard,
+    build_tma_launch_url,
+    register_tma_button,
+)
 
 router = Router()
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
-TMA_LAUNCH_LINK_NOTICE = "Ссылка в кнопке действует 30 дней с момента отправки."
+TMA_LAUNCH_LINK_NOTICE = (
+    "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
+)
 ParseCommand = Callable[[str | None, str], ReminderParseResult]
 
 
@@ -55,46 +61,9 @@ def is_plain_reply_message(message: Message) -> bool:
     return message.reply_to_message is not None
 
 
-def build_tma_keyboard(launch_url: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Открыть Незабудку",
-                    url=launch_url,
-                )
-            ]
-        ]
-    )
-
-
-def add_tma_launch_link_notice(
-    text: str,
-    reply_markup: InlineKeyboardMarkup | None,
-) -> str:
-    if reply_markup is None:
-        return text
-
-    return f"{text}\n\n{TMA_LAUNCH_LINK_NOTICE}"
-
-
-def build_tma_launch_url(
-    *,
-    chat_id: int,
-    chat_type: str,
-    chat_title: str | None,
-    bot_token: str,
-) -> str:
-    token = create_tma_launch_token(
-        chat_id=chat_id,
-        chat_type=chat_type,
-        chat_title=chat_title,
-        secret=bot_token,
-    )
-    return f"{TMA_DIRECT_URL}{token}"
-
-
-def build_tma_keyboard_for_message(message: Message) -> InlineKeyboardMarkup | None:
+def build_tma_keyboard_for_message(
+    message: Message, *, issued_at: int | None = None
+) -> InlineKeyboardMarkup | None:
     try:
         bot_token = message.bot.token
     except (AttributeError, RuntimeError):
@@ -108,8 +77,37 @@ def build_tma_keyboard_for_message(message: Message) -> InlineKeyboardMarkup | N
         chat_type=message.chat.type,
         chat_title=message.chat.title,
         bot_token=bot_token,
+        direct_url=TMA_DIRECT_URL,
+        now=issued_at,
     )
     return build_tma_keyboard(launch_url)
+
+
+async def answer_with_tma_button(
+    message: Message,
+    text: str,
+    *,
+    unavailable_text: str | None = None,
+    **answer_options: LinkPreviewOptions,
+) -> None:
+    issued_at = int(time())
+    keyboard = build_tma_keyboard_for_message(message, issued_at=issued_at)
+    if keyboard is None:
+        await message.answer(unavailable_text or text, **answer_options)
+        return
+
+    sent = await message.answer(
+        f"{text}\n\n{TMA_LAUNCH_LINK_NOTICE}", reply_markup=keyboard, **answer_options
+    )
+    if sent.message_id:
+        register_tma_button(
+            bot=message.bot,
+            chat_id=sent.chat.id,
+            message_id=sent.message_id,
+            chat_type=sent.chat.type,
+            chat_title=sent.chat.title,
+            issued_at=issued_at,
+        )
 
 
 async def reject_past_datetime(
@@ -261,7 +259,6 @@ async def handle_create_command(
 
 @router.message(Command("start"))
 async def start(message: Message) -> None:
-    reply_markup = build_tma_keyboard_for_message(message)
     text = (
         "Привет.\n"
         "Я Незабудка — бот для напоминаний в Telegram-чатах.\n\n"
@@ -272,35 +269,23 @@ async def start(message: Message) -> None:
         "/examples — примеры команд\n"
         "/timezone — таймзона чата"
     )
-    await message.answer(
-        add_tma_launch_link_notice(text, reply_markup),
-        reply_markup=reply_markup,
-    )
+    await answer_with_tma_button(message, text)
 
 
 @router.message(Command("app"))
 async def app_command(message: Message) -> None:
-    reply_markup = build_tma_keyboard_for_message(message)
-
-    if reply_markup is None:
-        await message.answer(
+    await answer_with_tma_button(
+        message,
+        "Открой Незабудку для управления напоминаниями:",
+        unavailable_text=(
             "Mini App пока не настроен.\n\n"
             "Администратору нужно проверить BOT_TOKEN и TMA_DIRECT_URL."
-        )
-        return
-
-    await message.answer(
-        add_tma_launch_link_notice(
-            "Открой Незабудку для управления напоминаниями:",
-            reply_markup,
         ),
-        reply_markup=reply_markup,
     )
 
 
 @router.message(Command("help"))
 async def help_command(message: Message) -> None:
-    reply_markup = build_tma_keyboard_for_message(message)
     text = (
         "Незабудка — бот для напоминаний в Telegram-чатах.\n\n"
         "Основной сценарий — Mini App: создать, посмотреть и удалить "
@@ -331,11 +316,7 @@ async def help_command(message: Message) -> None:
         "Чтобы посмотреть готовые примеры команд, отправь:\n"
         "/examples"
     )
-    await message.answer(
-        add_tma_launch_link_notice(text, reply_markup),
-        reply_markup=reply_markup,
-        link_preview_options=NO_LINK_PREVIEW,
-    )
+    await answer_with_tma_button(message, text, link_preview_options=NO_LINK_PREVIEW)
 
 
 @router.message(Command("examples"))
@@ -610,29 +591,15 @@ async def unknown_message(message: Message) -> None:
     if is_plain_reply_message(message):
         return
 
-    reply_markup = build_tma_keyboard_for_message(message)
-
     if message.text.startswith("/"):
-        await message.answer(
-            add_tma_launch_link_notice(
-                "Не знаю такую команду.\n\n"
-                "Открыть интерфейс управления напоминаниями можно через кнопку "
-                "ниже.\n\n"
-                "Доступные команды можно посмотреть через /help.\n"
-                "Примеры создания напоминаний — через /examples.",
-                reply_markup,
-            ),
-            reply_markup=reply_markup,
-        )
-        return
+        heading = "Не знаю такую команду."
+    else:
+        heading = "Я пока понимаю только команды."
 
-    await message.answer(
-        add_tma_launch_link_notice(
-            "Я пока понимаю только команды.\n\n"
-            "Открыть интерфейс управления напоминаниями можно через кнопку ниже.\n\n"
-            "Доступные команды можно посмотреть через /help.\n"
-            "Примеры создания напоминаний — через /examples.",
-            reply_markup,
-        ),
-        reply_markup=reply_markup,
+    await answer_with_tma_button(
+        message,
+        f"{heading}\n\n"
+        "Открыть интерфейс управления напоминаниями можно через кнопку ниже.\n\n"
+        "Доступные команды можно посмотреть через /help.\n"
+        "Примеры создания напоминаний — через /examples.",
     )

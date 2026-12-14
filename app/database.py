@@ -685,6 +685,47 @@ def set_chat_timezone(chat_id: int, timezone: str) -> None:
         )
 
 
+def save_tma_button_refresh(
+    *,
+    chat_id: int,
+    message_id: int,
+    chat_type: str,
+    chat_title: str | None,
+    refresh_at: int,
+) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO tma_button_refreshes (
+                chat_id, message_id, chat_type, chat_title, refresh_at
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                chat_type = excluded.chat_type,
+                chat_title = excluded.chat_title,
+                refresh_at = excluded.refresh_at
+            """,
+            (chat_id, message_id, chat_type, chat_title, refresh_at),
+        )
+
+
+def list_tma_button_refreshes() -> list[sqlite3.Row]:
+    with get_connection() as connection:
+        return connection.execute(
+            """
+            SELECT chat_id, message_id, chat_type, chat_title, refresh_at
+            FROM tma_button_refreshes
+            """
+        ).fetchall()
+
+
+def delete_tma_button_refresh(*, chat_id: int, message_id: int) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            "DELETE FROM tma_button_refreshes WHERE chat_id = ? AND message_id = ?",
+            (chat_id, message_id),
+        )
+
+
 def get_cached_weather_location(location_key: str) -> dict[str, Any] | None:
     fresh_since = format_utc_datetime(
         datetime.now(UTC) - WEATHER_LOCATION_CACHE_RETENTION

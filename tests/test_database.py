@@ -502,6 +502,63 @@ def test_init_db_preserves_existing_delivery_tracking_boundary(
     assert dict(database.get_active_reminder_from_db(reminder_id)) == before
 
 
+def test_init_db_adds_button_refreshes_to_existing_database(
+    monkeypatch, tmp_path
+) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    reminder_id = database.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Существующее напоминание",
+        schedule_type="once",
+        start_at=datetime(2099, 6, 8, 12, 12),
+    )
+    database.set_chat_timezone(100, "Europe/Moscow")
+    before = dict(database.get_active_reminder_from_db(reminder_id))
+    with database.get_connection() as connection:
+        connection.execute("DROP TABLE tma_button_refreshes")
+
+    database.init_db()
+    assert database.list_tma_button_refreshes() == []
+    button = {
+        "chat_id": 100,
+        "message_id": 42,
+        "chat_type": "private",
+        "chat_title": None,
+        "refresh_at": 1_800_000_000,
+    }
+    database.save_tma_button_refresh(**button)
+    database.init_db()
+
+    assert [dict(row) for row in database.list_tma_button_refreshes()] == [button]
+    assert dict(database.get_active_reminder_from_db(reminder_id)) == before
+    assert database.get_chat_timezone(100) == "Europe/Moscow"
+
+
+def test_button_refreshes_are_scoped_to_chat_and_message(monkeypatch, tmp_path) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    button = {
+        "chat_id": -100,
+        "message_id": 42,
+        "chat_type": "supergroup",
+        "chat_title": "Напоминания",
+        "refresh_at": 1_800_000_000,
+    }
+    next_message = {**button, "message_id": 43}
+    other_chat = {**button, "chat_id": -200}
+    updated = {**button, "refresh_at": 1_802_505_600}
+    for record in (button, next_message, other_chat, updated):
+        database.save_tma_button_refresh(**record)
+
+    records = [dict(row) for row in database.list_tma_button_refreshes()]
+    assert len(records) == 3
+    assert updated in records
+    database.delete_tma_button_refresh(chat_id=-100, message_id=42)
+    remaining = [dict(row) for row in database.list_tma_button_refreshes()]
+    assert len(remaining) == 2
+    assert next_message in remaining
+    assert other_chat in remaining
+
+
 def test_init_db_adds_completion_publication_fields_without_losing_occurrence(
     monkeypatch, tmp_path
 ) -> None:

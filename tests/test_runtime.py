@@ -1,10 +1,14 @@
 import asyncio
+from time import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 import pytest
 
-from app import handlers
+from app import database, handlers, tma_buttons
 from app import runtime as runtime_module
 from app.api_auth import get_tma_launch_context
 from app.runtime import (
@@ -16,6 +20,7 @@ from app.runtime import (
     run_polling_and_api_runtime,
     shutdown_runtime,
 )
+from app.tma_launch import TmaLaunchTokenError, validate_tma_launch_token
 
 
 def test_bind_api_runtime_stores_shared_bot_and_scheduler() -> None:
@@ -121,6 +126,61 @@ def test_create_bot_runtime_requires_configured_bot_token(
         create_bot_runtime(fastapi_app=FastAPI())
 
 
+def test_overdue_app_button_is_refreshed_in_place_after_restart(monkeypatch) -> None:
+    database.init_db()
+    day = 24 * 60 * 60
+    original_issue_time = int(time()) - 31 * day
+    monkeypatch.setattr(handlers, "time", lambda: original_issue_time)
+    chat = SimpleNamespace(id=-100123, type="supergroup", title="Семья")
+    bot = SimpleNamespace(token="synthetic-signing-key")
+    sent = SimpleNamespace(chat=chat, message_id=74)
+    command = SimpleNamespace(bot=bot, chat=chat, answer=AsyncMock(return_value=sent))
+
+    async def scenario() -> None:
+        monkeypatch.setattr(tma_buttons, "scheduler", AsyncIOScheduler())
+        await handlers.app_command(command)
+        old_keyboard = command.answer.await_args.kwargs["reply_markup"]
+        old_url = old_keyboard.inline_keyboard[0][0].url
+        with pytest.raises(TmaLaunchTokenError, match="expired"):
+            validate_tma_launch_token(
+                old_url.removeprefix(handlers.TMA_DIRECT_URL), secret=bot.token
+            )
+        [record] = database.list_tma_button_refreshes()
+        assert record["refresh_at"] == original_issue_time + 29 * day
+
+        restarted = AsyncIOScheduler()
+        monkeypatch.setattr(tma_buttons, "scheduler", restarted)
+        finished = asyncio.get_running_loop().create_future()
+        restarted.add_listener(
+            finished.set_result, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR
+        )
+        bot.edit_message_reply_markup = AsyncMock(return_value=sent)
+        restarted.start()
+        try:
+            before_refresh = int(time())
+            tma_buttons.restore_tma_button_refreshes(bot)
+            event = await asyncio.wait_for(finished, timeout=5)
+            assert event.exception is None
+            bot.edit_message_reply_markup.assert_awaited_once()
+            edit = bot.edit_message_reply_markup.await_args.kwargs
+            assert (edit["chat_id"], edit["message_id"]) == (chat.id, sent.message_id)
+            [button] = edit["reply_markup"].inline_keyboard[0]
+            assert button.text == old_keyboard.inline_keyboard[0][0].text
+            context = validate_tma_launch_token(
+                button.url.removeprefix(handlers.TMA_DIRECT_URL), secret=bot.token
+            )
+            assert (context.chat_id, context.chat_type) == (chat.id, chat.type)
+            [record] = database.list_tma_button_refreshes()
+            assert before_refresh <= record["refresh_at"] - 29 * day <= int(time())
+            [next_refresh] = restarted.get_jobs()
+            assert next_refresh.next_run_time.timestamp() == record["refresh_at"]
+            command.answer.assert_awaited_once()
+        finally:
+            restarted.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_create_api_server_uses_runtime_api_app_and_network_settings() -> None:
     runtime = BotRuntime(
         bot=object(),
@@ -180,6 +240,11 @@ def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
         "schedule_healthcheck",
         fake_schedule_healthcheck,
     )
+    monkeypatch.setattr(
+        runtime_module,
+        "restore_tma_button_refreshes",
+        lambda bot: calls.append(("restore_tma_button_refreshes", bot)),
+    )
     monkeypatch.setattr(runtime_module, "scheduler", FakeScheduler())
     monkeypatch.setattr(runtime_module, "HEALTHCHECK_CHAT_ID", 100)
 
@@ -197,6 +262,7 @@ def test_prepare_bot_runtime_starts_shared_scheduler_and_restores_jobs(
         "scheduler.start",
         ("restore_active_reminders", bot),
         ("schedule_healthcheck", bot, 100),
+        ("restore_tma_button_refreshes", bot),
     ]
     assert runtime.api_app.state.reminders_restored is True
 

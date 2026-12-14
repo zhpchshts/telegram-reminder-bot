@@ -24,6 +24,7 @@ from app.scheduler import (
     schedule_healthcheck,
     scheduler,
 )
+from app.tma_buttons import restore_tma_button_refreshes
 
 LOGGER = logging.getLogger(__name__)
 RUNTIME_SHUTDOWN_TIMEOUT_SECONDS = 10
@@ -160,6 +161,7 @@ async def prepare_bot_runtime(runtime: BotRuntime) -> None:
             "Required scheduler jobs are missing: " + ", ".join(missing_job_ids)
         )
 
+    restore_tma_button_refreshes(runtime.bot)
     runtime.api_app.state.reminders_restored = True
 
 

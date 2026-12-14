@@ -50,6 +50,18 @@ def initialize_database_schema(
     )
     connection.execute(
         """
+            CREATE TABLE IF NOT EXISTS tma_button_refreshes (
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                chat_type TEXT NOT NULL,
+                chat_title TEXT,
+                refresh_at INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            )
+            """
+    )
+    connection.execute(
+        """
             CREATE TABLE IF NOT EXISTS weather_location_cache (
                 location_key TEXT PRIMARY KEY,
                 name TEXT NOT NULL,

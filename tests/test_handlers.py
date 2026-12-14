@@ -2,11 +2,12 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from app import handlers
+from app import handlers, tma_buttons
 from app.reminder_models import ReminderCreateData
 from app.reminder_parsing import ReminderParseError, ReminderParseResult
 from app.tma_launch import validate_tma_launch_token
@@ -16,6 +17,7 @@ USER_ID = 123
 TIMEZONE_NAME = "Asia/Yekaterinburg"
 TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 BOT = object()
+ISSUED_AT = 1_800_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +38,7 @@ class FakeMessage:
         from_user_id: int | None = USER_ID,
         reply_to_message: object | None = None,
         bot_token: str | None = "test-bot-token",
+        sent_message_id: int = 951,
     ) -> None:
         self.text = text
         self.chat = SimpleNamespace(
@@ -48,10 +51,47 @@ class FakeMessage:
             None if from_user_id is None else SimpleNamespace(id=from_user_id)
         )
         self.bot = SimpleNamespace(token=bot_token)
+        self.sent_message_id = sent_message_id
         self.answers: list[tuple[str, dict[str, object]]] = []
 
-    async def answer(self, text: str, **kwargs: object) -> None:
+    async def answer(self, text: str, **kwargs: object) -> SimpleNamespace:
         self.answers.append((text, kwargs))
+        return SimpleNamespace(message_id=self.sent_message_id, chat=self.chat)
+
+
+@pytest.fixture
+def register_button(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    register = Mock()
+    monkeypatch.setattr(handlers, "register_tma_button", register)
+    return register
+
+
+@pytest.fixture
+def sign_button(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    signer = Mock(return_value="signed-token")
+    monkeypatch.setattr(tma_buttons, "create_tma_launch_token", signer)
+    monkeypatch.setattr(handlers, "time", lambda: ISSUED_AT)
+    return signer
+
+
+def assert_button_signed_and_registered(
+    message: FakeMessage, sign_button: Mock, register_button: Mock
+) -> None:
+    sign_button.assert_called_once_with(
+        chat_id=CHAT_ID,
+        chat_type="supergroup",
+        chat_title="Home",
+        secret="test-bot-token",
+        now=ISSUED_AT,
+    )
+    register_button.assert_called_once_with(
+        bot=message.bot,
+        chat_id=CHAT_ID,
+        message_id=message.sent_message_id,
+        chat_type="supergroup",
+        chat_title="Home",
+        issued_at=ISSUED_AT,
+    )
 
 
 def make_datetime(
@@ -568,6 +608,7 @@ def test_timezone_command_answers_invalid_timezone(
 
 def test_app_command_answers_not_configured(
     monkeypatch: pytest.MonkeyPatch,
+    register_button: Mock,
 ) -> None:
     monkeypatch.setattr(handlers, "TMA_DIRECT_URL", None)
 
@@ -575,6 +616,7 @@ def test_app_command_answers_not_configured(
 
     asyncio.run(handlers.app_command(message))
 
+    register_button.assert_not_called()
     assert message.answers == [
         (
             "Mini App пока не настроен.\n\n"
@@ -586,6 +628,7 @@ def test_app_command_answers_not_configured(
 
 def test_app_command_has_no_launch_button_without_bot_token(
     monkeypatch: pytest.MonkeyPatch,
+    register_button: Mock,
 ) -> None:
     monkeypatch.setattr(
         handlers,
@@ -596,6 +639,7 @@ def test_app_command_has_no_launch_button_without_bot_token(
 
     asyncio.run(handlers.app_command(message))
 
+    register_button.assert_not_called()
     assert message.answers == [
         (
             "Mini App пока не настроен.\n\n"
@@ -607,35 +651,13 @@ def test_app_command_has_no_launch_button_without_bot_token(
 
 def test_app_command_sends_direct_link_button(
     monkeypatch: pytest.MonkeyPatch,
+    register_button: Mock,
+    sign_button: Mock,
 ) -> None:
-    captured_calls: list[dict[str, object]] = []
-
-    def fake_create_tma_launch_token(
-        *,
-        chat_id: int,
-        chat_type: str,
-        secret: str,
-        chat_title: str | None = None,
-    ) -> str:
-        captured_calls.append(
-            {
-                "chat_id": chat_id,
-                "chat_type": chat_type,
-                "chat_title": chat_title,
-                "secret": secret,
-            }
-        )
-        return "signed-token"
-
     monkeypatch.setattr(
         handlers,
         "TMA_DIRECT_URL",
         "https://t.me/ZhpchshtsReminderBot?startapp=",
-    )
-    monkeypatch.setattr(
-        handlers,
-        "create_tma_launch_token",
-        fake_create_tma_launch_token,
     )
 
     message = FakeMessage(
@@ -646,20 +668,13 @@ def test_app_command_sends_direct_link_button(
 
     asyncio.run(handlers.app_command(message))
 
-    assert captured_calls == [
-        {
-            "chat_id": CHAT_ID,
-            "chat_type": "supergroup",
-            "chat_title": "Home",
-            "secret": "test-bot-token",
-        }
-    ]
+    assert_button_signed_and_registered(message, sign_button, register_button)
     assert len(message.answers) == 1
 
     answer_text, kwargs = message.answers[0]
     assert answer_text == (
         "Открой Незабудку для управления напоминаниями:\n\n"
-        "Ссылка в кнопке действует 30 дней с момента отправки."
+        "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней."
     )
 
     reply_markup = kwargs["reply_markup"]
@@ -671,6 +686,7 @@ def test_app_command_sends_direct_link_button(
 
 def test_app_command_issues_button_without_sender(
     monkeypatch: pytest.MonkeyPatch,
+    register_button: Mock,
 ) -> None:
     direct_url = "https://t.me/ZhpchshtsReminderBot?startapp="
     monkeypatch.setattr(
@@ -691,10 +707,12 @@ def test_app_command_issues_button_without_sender(
         secret="test-bot-token",
     )
     assert context.chat_id == CHAT_ID
+    register_button.assert_called_once()
 
 
 def test_app_command_handles_max_length_emoji_chat_title(
     monkeypatch: pytest.MonkeyPatch,
+    register_button: Mock,
 ) -> None:
     direct_url = "https://t.me/ZhpchshtsReminderBot?startapp="
     monkeypatch.setattr(handlers, "TMA_DIRECT_URL", direct_url)
@@ -716,6 +734,25 @@ def test_app_command_handles_max_length_emoji_chat_title(
     assert context.chat_id == CHAT_ID
     assert context.chat_type == "supergroup"
     assert context.chat_title is None
+    register_button.assert_called_once()
+
+
+def test_app_command_does_not_register_failed_send(register_button: Mock) -> None:
+    message = FakeMessage("/app")
+    message.answer = AsyncMock(side_effect=RuntimeError("send failed"))
+
+    with pytest.raises(RuntimeError, match="send failed"):
+        asyncio.run(handlers.app_command(message))
+
+    register_button.assert_not_called()
+
+
+def test_app_command_does_not_register_unaddressable_message(
+    register_button: Mock,
+) -> None:
+    message = FakeMessage("/app", sent_message_id=0)
+    asyncio.run(handlers.app_command(message))
+    register_button.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -750,35 +787,13 @@ def test_mini_app_first_commands_send_direct_link_button(
     handler_name: str,
     command_text: str,
     expected_text_parts: tuple[str, ...],
+    register_button: Mock,
+    sign_button: Mock,
 ) -> None:
-    captured_calls: list[dict[str, object]] = []
-
-    def fake_create_tma_launch_token(
-        *,
-        chat_id: int,
-        chat_type: str,
-        secret: str,
-        chat_title: str | None = None,
-    ) -> str:
-        captured_calls.append(
-            {
-                "chat_id": chat_id,
-                "chat_type": chat_type,
-                "chat_title": chat_title,
-                "secret": secret,
-            }
-        )
-        return "signed-token"
-
     monkeypatch.setattr(
         handlers,
         "TMA_DIRECT_URL",
         "https://t.me/ZhpchshtsReminderBot?startapp=",
-    )
-    monkeypatch.setattr(
-        handlers,
-        "create_tma_launch_token",
-        fake_create_tma_launch_token,
     )
 
     message = FakeMessage(
@@ -791,14 +806,7 @@ def test_mini_app_first_commands_send_direct_link_button(
 
     asyncio.run(handler(message))
 
-    assert captured_calls == [
-        {
-            "chat_id": CHAT_ID,
-            "chat_type": "supergroup",
-            "chat_title": "Home",
-            "secret": "test-bot-token",
-        }
-    ]
+    assert_button_signed_and_registered(message, sign_button, register_button)
     assert len(message.answers) == 1
 
     answer_text, kwargs = message.answers[0]
@@ -817,7 +825,7 @@ def test_mini_app_first_commands_send_direct_link_button(
 def test_unknown_message_ignores_plain_reply_to_any_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fake_build_tma_keyboard_for_message(_: object) -> None:
+    def fake_build_tma_keyboard_for_message(_: object, *, issued_at: int) -> None:
         pytest.fail("Keyboard should not be built for ignored replies")
 
     monkeypatch.setattr(
@@ -847,7 +855,7 @@ def test_unknown_message_does_not_ignore_command_reply_to_any_message(
     monkeypatch.setattr(
         handlers,
         "build_tma_keyboard_for_message",
-        lambda _: None,
+        lambda _, *, issued_at: None,
     )
 
     message = FakeMessage(
@@ -893,35 +901,14 @@ def test_unknown_message_sends_direct_link_button(
     monkeypatch: pytest.MonkeyPatch,
     message_text: str,
     expected_text_parts: tuple[str, ...],
+    register_button: Mock,
+    sign_button: Mock,
 ) -> None:
-    captured_calls: list[dict[str, object]] = []
-
-    def fake_create_tma_launch_token(
-        *,
-        chat_id: int,
-        chat_type: str,
-        secret: str,
-        chat_title: str | None = None,
-    ) -> str:
-        captured_calls.append(
-            {
-                "chat_id": chat_id,
-                "chat_type": chat_type,
-                "chat_title": chat_title,
-                "secret": secret,
-            }
-        )
-        return "SIGNEDTOKEN"
-
+    sign_button.return_value = "SIGNEDTOKEN"
     monkeypatch.setattr(
         handlers,
         "TMA_DIRECT_URL",
         "https://t.me/ZhpchshtsReminderBot?startapp=",
-    )
-    monkeypatch.setattr(
-        handlers,
-        "create_tma_launch_token",
-        fake_create_tma_launch_token,
     )
 
     message = FakeMessage(
@@ -932,14 +919,7 @@ def test_unknown_message_sends_direct_link_button(
 
     asyncio.run(handlers.unknown_message(message))
 
-    assert captured_calls == [
-        {
-            "chat_id": CHAT_ID,
-            "chat_type": "supergroup",
-            "chat_title": "Home",
-            "secret": "test-bot-token",
-        }
-    ]
+    assert_button_signed_and_registered(message, sign_button, register_button)
     assert len(message.answers) == 1
 
     answer_text, kwargs = message.answers[0]

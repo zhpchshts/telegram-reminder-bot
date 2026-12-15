@@ -2568,6 +2568,7 @@ def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
 
     run_worker_at(first_due)
     assert len(bot.sent) == 2
+    assert bot.sent[1] == bot.sent[0]
     assert bot.deleted == [{"chat_id": 100, "message_id": 10}]
     assert get_message_and_next_repeat() == (11, second_repeat_at)
     assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
@@ -2582,6 +2583,7 @@ def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
 
     run_worker_at(second_due)
     assert len(bot.sent) == 3
+    assert bot.sent[2] == bot.sent[0]
     assert bot.deleted == [
         {"chat_id": 100, "message_id": 10},
         {"chat_id": 100, "message_id": 11},

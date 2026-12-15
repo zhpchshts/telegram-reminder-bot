@@ -44,7 +44,6 @@ from app.reminder_service import (
 )
 from app.scheduler import update_chat_reminder_membership
 from app.tma_buttons import (
-    TMA_LAUNCH_LINK_NOTICE,
     build_tma_keyboard,
     build_tma_launch_url,
     register_tma_button,
@@ -52,6 +51,7 @@ from app.tma_buttons import (
 
 router = Router()
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
+COMMAND_HINTS = "/help — справка\n/examples — примеры команд"
 ParseCommand = Callable[[str | None, str], ReminderParseResult]
 
 
@@ -108,14 +108,14 @@ async def answer_with_tma_button(
 ) -> None:
     issued_at = int(time())
     keyboard = build_tma_keyboard_for_message(message, issued_at=issued_at)
-    if keyboard is None:
-        await message.answer(unavailable_text or text, **answer_options)
+    if keyboard is None and unavailable_text is not None:
+        await message.answer(unavailable_text, **answer_options)
         return
 
     sent = await message.answer(
-        f"{text}\n\n{TMA_LAUNCH_LINK_NOTICE}", reply_markup=keyboard, **answer_options
+        text, parse_mode="HTML", reply_markup=keyboard, **answer_options
     )
-    if sent.message_id:
+    if keyboard is not None and sent.message_id:
         register_tma_button(
             bot=message.bot,
             chat_id=sent.chat.id,
@@ -276,14 +276,11 @@ async def handle_create_command(
 @router.message(Command("start"))
 async def start(message: Message) -> None:
     text = (
-        "Привет.\n"
-        "Я Незабудка — бот для напоминаний в Telegram-чатах.\n\n"
-        "Основной сценарий теперь в Mini App: там можно создать, посмотреть "
-        "и удалить напоминания.\n\n"
-        "Текстовые команды остаются как запасной способ управления:\n"
-        "/help — справка\n"
-        "/examples — примеры команд\n"
-        "/timezone — таймзона чата"
+        "<b>Привет! Я Незабудка.</b>\n\n"
+        "Помогу вовремя вспомнить о важных делах.\n\n"
+        "Создавай разовые и повторяющиеся напоминания, "
+        "следи за выполнением и получай прогноз погоды.\n\n"
+        f"{COMMAND_HINTS}"
     )
     await answer_with_tma_button(message, text)
 
@@ -292,7 +289,7 @@ async def start(message: Message) -> None:
 async def app_command(message: Message) -> None:
     await answer_with_tma_button(
         message,
-        "Открой Незабудку для управления напоминаниями:",
+        "<b>Напоминания этого чата</b>",
         unavailable_text=(
             "Mini App пока не настроен.\n\n"
             "Администратору нужно проверить BOT_TOKEN и TMA_DIRECT_URL."
@@ -303,34 +300,24 @@ async def app_command(message: Message) -> None:
 @router.message(Command("help"))
 async def help_command(message: Message) -> None:
     text = (
-        "Незабудка — бот для напоминаний в Telegram-чатах.\n\n"
-        "Основной сценарий — Mini App: создать, посмотреть и удалить "
-        "напоминания можно через интерфейс.\n\n"
-        "Текстовые команды на случай, если удобнее управлять из чата:\n"
-        "/app — открыть Mini App\n"
-        "/examples — показать примеры создания напоминаний\n"
-        "/timezone — показать или задать таймзону текущего чата\n"
-        "/list — показать активные напоминания текущего чата\n"
-        "/delete ID — удалить напоминание из текущего чата\n\n"
-        "Команды создания через текст:\n"
-        "/remind — одноразовое напоминание\n"
-        "/every_days — повтор каждые N дней\n"
-        "/every_week — повтор каждые N недель\n"
-        "/monthly_weekday — повтор в N-й день недели месяца\n"
-        "/monthly_day — повтор в конкретный день месяца\n\n"
-        "Напоминания создаются и отображаются только в рамках текущего чата.\n"
-        "Таймзона тоже настраивается отдельно для каждого чата.\n"
-        "Смена таймзоны влияет только на новые напоминания.\n\n"
-        "Дни недели в командах:\n"
-        f"{WEEKDAY_HELP}\n\n"
-        "Таймзона указывается в IANA-формате, например:\n"
-        "/timezone Asia/Yekaterinburg\n"
-        "/timezone Europe/Moscow\n"
-        "/timezone Asia/Almaty\n\n"
-        "Узнать и скопировать свою таймзону можно здесь:\n"
-        f"{TIMEZONE_LOOKUP_URL}\n\n"
-        "Чтобы посмотреть готовые примеры команд, отправь:\n"
-        "/examples"
+        "<b>Напоминания этого чата</b>\n"
+        "/app — открыть Незабудку\n"
+        "/list — показать активные напоминания\n"
+        "/delete ID — удалить напоминание\n"
+        "/examples — примеры команд\n\n"
+        "<b>Создать напоминание командой</b>\n"
+        "/remind — один раз\n"
+        "/every_days — каждые N дней\n"
+        "/every_week — каждые N недель\n"
+        "/monthly_weekday — например, каждый первый понедельник месяца\n"
+        "/monthly_day — в определённое число месяца\n"
+        f"Дни недели — {WEEKDAY_HELP}.\n\n"
+        "<b>Часовой пояс чата</b>\n"
+        "/timezone — узнать текущий пояс\n"
+        "Чтобы изменить его, укажи название в формате IANA. Например, "
+        "<code>/timezone Asia/Yekaterinburg</code>.\n"
+        "Уже созданные напоминания сохранят свой часовой пояс.\n"
+        f'<a href="{TIMEZONE_LOOKUP_URL}">Узнать свой часовой пояс</a>'
     )
     await answer_with_tma_button(message, text, link_preview_options=NO_LINK_PREVIEW)
 
@@ -612,10 +599,4 @@ async def unknown_message(message: Message) -> None:
     else:
         heading = "Я пока понимаю только команды."
 
-    await answer_with_tma_button(
-        message,
-        f"{heading}\n\n"
-        "Открыть интерфейс управления напоминаниями можно через кнопку ниже.\n\n"
-        "Доступные команды можно посмотреть через /help.\n"
-        "Примеры создания напоминаний — через /examples.",
-    )
+    await answer_with_tma_button(message, f"{heading}\n\n{COMMAND_HINTS}")

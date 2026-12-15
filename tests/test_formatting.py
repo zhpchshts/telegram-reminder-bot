@@ -117,11 +117,10 @@ def test_format_reminder_read_data_for_list_every_days() -> None:
 
     assert result == (
         "<b>Тест every days</b>\n"
-        "ID: <code>11</code>\n"
+        "Следующее срабатывание: 11 июня в 12:12\n"
         "Период: каждые 3 дн.\n"
         "Первое срабатывание: 08 июня в 12:12\n"
-        "Следующее срабатывание: 11 июня в 12:12\n"
-        "Таймзона: <code>Asia/Yekaterinburg</code>"
+        "<code>Asia/Yekaterinburg</code> · ID <code>11</code>"
     )
 
 
@@ -143,11 +142,10 @@ def test_format_reminder_read_data_for_list_yearly_date() -> None:
 
     assert result == (
         "<b>Поздравить с днём рождения</b>\n"
-        "ID: <code>12</code>\n"
+        "Следующее срабатывание: 14 августа в 09:00\n"
         "Период: каждый год 14 августа\n"
         "Первое срабатывание: 14 августа в 09:00\n"
-        "Следующее срабатывание: 14 августа в 09:00\n"
-        "Таймзона: <code>Asia/Yekaterinburg</code>"
+        "<code>Asia/Yekaterinburg</code> · ID <code>12</code>"
     )
 
 

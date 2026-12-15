@@ -104,9 +104,8 @@ def format_reminder_read_data_for_list(
 
     return (
         f"<b>{reminder_text}</b>\n"
-        f"ID: <code>{reminder.id}</code>\n"
+        f"{next_run}\n"
         f"Период: {period}\n"
         f"Первое срабатывание: {first_run}\n"
-        f"{next_run}\n"
-        f"Таймзона: <code>{timezone_name}</code>"
+        f"<code>{timezone_name}</code> · ID <code>{reminder.id}</code>"
     )

@@ -17,6 +17,7 @@ from aiogram.types import Chat, LinkPreviewOptions, Message, MessageEntity
 import pytest
 
 from app import tma_buttons
+from app.tma_launch import validate_tma_launch_token
 
 DAY = 24 * 60 * 60
 NOW = 1_800_000_000
@@ -91,7 +92,14 @@ def test_refresh_edits_same_message_and_persists_next_attempt(
     bot.edit_message_reply_markup.assert_awaited_once()
     edit = bot.edit_message_reply_markup.await_args.kwargs
     assert (edit["chat_id"], edit["message_id"]) == (-100, 12)
-    assert edit["reply_markup"].inline_keyboard[0][0].text == "Открыть Незабудку"
+    button = edit["reply_markup"].inline_keyboard[0][0]
+    assert button.text == "Открыть Незабудку"
+    assert button.style == "primary"
+    assert button.url.startswith(tma_buttons.TMA_DIRECT_URL)
+    context = validate_tma_launch_token(
+        button.url.removeprefix(tma_buttons.TMA_DIRECT_URL), secret=bot.token, now=NOW
+    )
+    assert context.chat_id == BUTTON["chat_id"]
     save.assert_called_with(**BUTTON, refresh_at=NOW + next_delay)
     assert jobs.call_args.kwargs["run_date"].timestamp() == NOW + next_delay
     assert "raw edit payload" not in caplog.text
@@ -136,56 +144,50 @@ def test_failed_database_write_retries_registration_without_reissuing_link(
     bot.edit_message_reply_markup.assert_not_awaited()
 
 
-@pytest.mark.parametrize("notice_edit_fails", [False, True])
-def test_refresh_migrates_legacy_notice_without_changing_next_run(
-    jobs, monkeypatch, bot, notice_edit_fails
-):
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "Каждая ссылка действует 30 дней. Бот обновляет её в этой кнопке каждые 29 дней.",
+        "Каждая ссылка действует 7 дней. Бот обновляет её в этой кнопке каждые 6 дней.",
+    ],
+)
+def test_refresh_preserves_existing_notice_and_next_run(jobs, monkeypatch, bot, notice):
     save = Mock()
     monkeypatch.setattr(tma_buttons, "save_tma_button_refresh", save)
-    prefix = "🌱 /app\n\n"
     sent = Message(
         chat=Chat(id=BUTTON["chat_id"], type="supergroup"),
         message_id=BUTTON["message_id"],
         date=datetime.fromtimestamp(NOW, timezone.utc),
-        text=prefix + "Каждая ссылка действует 30 дней. "
-        "Бот обновляет её в этой кнопке каждые 29 дней.",
+        text=f"🌱 /app\n\n{notice}",
         entities=[MessageEntity(type="bot_command", offset=3, length=4)],
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
     bot.edit_message_reply_markup.return_value = sent
     bot.edit_message_text = AsyncMock()
-    if notice_edit_fails:
-        bot.edit_message_text.side_effect = TelegramNetworkError(
-            method=EDIT, message="network down"
-        )
     tma_buttons.register_tma_button(bot=bot, issued_at=NOW - 6 * DAY, **BUTTON)
     job = jobs.call_args
     asyncio.run(job.args[0](*job.kwargs["args"]))
 
-    keyboard = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
-    bot.edit_message_text.assert_awaited_once_with(
-        chat_id=sent.chat.id,
-        message_id=sent.message_id,
-        text=prefix + tma_buttons.TMA_LAUNCH_LINK_NOTICE,
-        entities=sent.entities,
-        parse_mode=None,
-        link_preview_options=sent.link_preview_options,
-        reply_markup=keyboard,
-    )
+    bot.edit_message_reply_markup.assert_awaited_once()
+    edit = bot.edit_message_reply_markup.await_args.kwargs
+    assert (edit["chat_id"], edit["message_id"]) == (sent.chat.id, sent.message_id)
+    assert edit["reply_markup"].inline_keyboard[0][0].style == "primary"
+    bot.edit_message_text.assert_not_awaited()
     save.assert_called_with(**BUTTON, refresh_at=NOW + 6 * DAY)
     assert jobs.call_args.kwargs["run_date"].timestamp() == NOW + 6 * DAY
 
 
-def test_refresh_keeps_current_notice_without_another_edit(jobs, monkeypatch, bot):
+def test_refresh_does_not_add_a_notice_to_new_messages(jobs, monkeypatch, bot):
     monkeypatch.setattr(tma_buttons, "save_tma_button_refresh", Mock())
     bot.edit_message_reply_markup.return_value = Message(
         chat=Chat(id=BUTTON["chat_id"], type="supergroup"),
         message_id=BUTTON["message_id"],
         date=datetime.fromtimestamp(NOW, timezone.utc),
-        text="Открой Незабудку.\n\n" + tma_buttons.TMA_LAUNCH_LINK_NOTICE,
+        text="Напоминания этого чата",
     )
     bot.edit_message_text = AsyncMock()
     tma_buttons.register_tma_button(bot=bot, issued_at=NOW, **BUTTON)
     job = jobs.call_args
     asyncio.run(job.args[0](*job.kwargs["args"]))
+    bot.edit_message_reply_markup.assert_awaited_once()
     bot.edit_message_text.assert_not_awaited()

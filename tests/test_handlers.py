@@ -160,6 +160,20 @@ def assert_button_signed_and_registered(
         chat_title="Home",
         issued_at=ISSUED_AT,
     )
+    assert len(message.answers) == 1
+    text, kwargs = message.answers[0]
+    assert "ссылка действует" not in text
+    assert "6 дней" not in text
+    assert "7 дней" not in text
+    assert kwargs["parse_mode"] == "HTML"
+    [[button]] = kwargs["reply_markup"].inline_keyboard
+    assert button.text == "Открыть Незабудку"
+    assert button.style == "primary"
+    assert (
+        button.url
+        == f"https://t.me/ZhpchshtsReminderBot?startapp={sign_button.return_value}"
+    )
+    assert button.web_app is None
 
 
 def make_datetime(
@@ -737,19 +751,7 @@ def test_app_command_sends_direct_link_button(
     asyncio.run(handlers.app_command(message))
 
     assert_button_signed_and_registered(message, sign_button, register_button)
-    assert len(message.answers) == 1
-
-    answer_text, kwargs = message.answers[0]
-    assert answer_text == (
-        "Открой Незабудку для управления напоминаниями:\n\n"
-        "Каждая ссылка действует 7 дней. Бот обновляет её в этой кнопке каждые 6 дней."
-    )
-
-    reply_markup = kwargs["reply_markup"]
-    button = reply_markup.inline_keyboard[0][0]
-    assert button.text == "Открыть Незабудку"
-    assert button.url == "https://t.me/ZhpchshtsReminderBot?startapp=signed-token"
-    assert button.web_app is None
+    assert message.answers[0][0] == "<b>Напоминания этого чата</b>"
 
 
 def test_app_command_issues_button_without_sender(
@@ -767,7 +769,7 @@ def test_app_command_issues_button_without_sender(
     asyncio.run(handlers.app_command(message))
 
     answer_text, kwargs = message.answers[0]
-    assert handlers.TMA_LAUNCH_LINK_NOTICE in answer_text
+    assert answer_text == "<b>Напоминания этого чата</b>"
     launch_url = kwargs["reply_markup"].inline_keyboard[0][0].url
     assert launch_url is not None
     context = validate_tma_launch_token(
@@ -830,22 +832,28 @@ def test_app_command_does_not_register_unaddressable_message(
             "start",
             "/start",
             (
-                "Я Незабудка",
-                "Основной сценарий теперь в Mini App",
+                "<b>Привет! Я Незабудка.</b>",
+                "Помогу вовремя вспомнить о важных делах.",
+                "Создавай разовые и повторяющиеся напоминания, "
+                "следи за выполнением и получай прогноз погоды.",
                 "/help — справка",
                 "/examples — примеры команд",
-                "/timezone — таймзона чата",
             ),
         ),
         (
             "help_command",
             "/help",
             (
-                "Незабудка — бот для напоминаний",
-                "Основной сценарий — Mini App",
-                "/app — открыть Mini App",
-                "/examples — показать примеры создания напоминаний",
-                "/timezone — показать или задать таймзону текущего чата",
+                "<b>Напоминания этого чата</b>",
+                "/app — открыть Незабудку",
+                "/list — показать активные напоминания",
+                "/delete ID — удалить напоминание",
+                "/examples — примеры команд",
+                "<b>Создать напоминание командой</b>",
+                "<b>Часовой пояс чата</b>",
+                "/timezone — узнать текущий пояс",
+                "<code>/timezone Asia/Yekaterinburg</code>",
+                f'<a href="{handlers.TIMEZONE_LOOKUP_URL}">Узнать свой часовой пояс</a>',
             ),
         ),
     ],
@@ -875,19 +883,30 @@ def test_mini_app_first_commands_send_direct_link_button(
     asyncio.run(handler(message))
 
     assert_button_signed_and_registered(message, sign_button, register_button)
-    assert len(message.answers) == 1
-
     answer_text, kwargs = message.answers[0]
-
     for expected_text_part in expected_text_parts:
         assert expected_text_part in answer_text
-    assert handlers.TMA_LAUNCH_LINK_NOTICE in answer_text
+    if handler_name == "help_command":
+        assert kwargs["link_preview_options"].is_disabled
 
-    reply_markup = kwargs["reply_markup"]
-    button = reply_markup.inline_keyboard[0][0]
-    assert button.text == "Открыть Незабудку"
-    assert button.url == "https://t.me/ZhpchshtsReminderBot?startapp=signed-token"
-    assert button.web_app is None
+
+@pytest.mark.parametrize(
+    ("handler", "command"),
+    [(handlers.start, "/start"), (handlers.help_command, "/help")],
+)
+def test_formatted_commands_without_app_do_not_register_a_button(
+    monkeypatch, register_button, handler, command
+):
+    monkeypatch.setattr(handlers, "TMA_DIRECT_URL", None)
+    message = FakeMessage(command)
+
+    asyncio.run(handler(message))
+
+    [(text, options)] = message.answers
+    assert text.startswith("<b>")
+    assert options["parse_mode"] == "HTML"
+    assert options.get("reply_markup") is None
+    register_button.assert_not_called()
 
 
 def test_unknown_message_ignores_plain_reply_to_any_message(
@@ -943,32 +962,16 @@ def test_unknown_message_does_not_ignore_command_reply_to_any_message(
 
 
 @pytest.mark.parametrize(
-    ("message_text", "expected_text_parts"),
+    ("message_text", "heading"),
     [
-        (
-            "создай напоминание",
-            (
-                "Я пока понимаю только команды.",
-                "Открыть интерфейс управления напоминаниями можно через кнопку ниже.",
-                "Доступные команды можно посмотреть через /help.",
-                "Примеры создания напоминаний — через /examples.",
-            ),
-        ),
-        (
-            "/wrong",
-            (
-                "Не знаю такую команду.",
-                "Открыть интерфейс управления напоминаниями можно через кнопку ниже.",
-                "Доступные команды можно посмотреть через /help.",
-                "Примеры создания напоминаний — через /examples.",
-            ),
-        ),
+        ("создай напоминание", "Я пока понимаю только команды."),
+        ("/wrong", "Не знаю такую команду."),
     ],
 )
 def test_unknown_message_sends_direct_link_button(
     monkeypatch: pytest.MonkeyPatch,
     message_text: str,
-    expected_text_parts: tuple[str, ...],
+    heading: str,
     register_button: Mock,
     sign_button: Mock,
 ) -> None:
@@ -988,19 +991,10 @@ def test_unknown_message_sends_direct_link_button(
     asyncio.run(handlers.unknown_message(message))
 
     assert_button_signed_and_registered(message, sign_button, register_button)
-    assert len(message.answers) == 1
-
-    answer_text, kwargs = message.answers[0]
-
-    for expected_text_part in expected_text_parts:
-        assert expected_text_part in answer_text
-    assert handlers.TMA_LAUNCH_LINK_NOTICE in answer_text
-
-    reply_markup = kwargs["reply_markup"]
-    button = reply_markup.inline_keyboard[0][0]
-    assert button.text == "Открыть Незабудку"
-    assert button.url == "https://t.me/ZhpchshtsReminderBot?startapp=SIGNEDTOKEN"
-    assert button.web_app is None
+    assert (
+        message.answers[0][0]
+        == f"{heading}\n\n/help — справка\n/examples — примеры команд"
+    )
 
 
 def test_list_reminders_sends_each_html_page(

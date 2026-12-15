@@ -1583,7 +1583,8 @@ def test_format_next_run_line_when_job_exists(monkeypatch) -> None:
     assert result == "Следующее срабатывание: 08 июня в 12:12"
 
 
-def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch) -> None:
+@pytest.mark.parametrize("text", ["Тест once", "<b>Купить чай & кофе</b>\n2 < 3"])
+def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch, text) -> None:
     bot = FakeBot()
     handled = []
 
@@ -1598,7 +1599,7 @@ def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch) -> None:
         scheduler_module.deliver_reminder_occurrence(
             bot,
             build_reminder_data(
-                reminder_text="Тест once",
+                reminder_text=text,
                 schedule_type="once",
                 interval_days=None,
             ),
@@ -1610,7 +1611,7 @@ def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch) -> None:
     assert bot.messages == [
         {
             "chat_id": 100,
-            "text": "Тест once",
+            "text": text,
             "parse_mode": None,
         }
     ]

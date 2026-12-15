@@ -455,6 +455,20 @@ def test_format_precipitation_line_ignores_passed_hours() -> None:
     assert result == "Осадки: ночью — до 70%, утром — до 40%."
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (-4.2, "<b>-4 °C</b>"),
+        (0, "<b>0 °C</b>"),
+        (0.3, "<b>0 °C</b>"),
+        (14.1, "<b>+14 °C</b>"),
+        (None, "—"),
+    ],
+)
+def test_format_temperature_emphasizes_only_available_values(value, expected) -> None:
+    assert weather_service.format_temperature(value) == expected
+
+
 def test_format_location_forecast_includes_two_precipitation_periods() -> None:
     result = weather_service.format_location_forecast(
         {
@@ -486,7 +500,7 @@ def test_format_location_forecast_includes_two_precipitation_periods() -> None:
 
     assert result == (
         "🌧 <b>Екатеринбург · Свердловская область</b>\n"
-        "Сейчас 18°, слабый дождь. Днём до 24°.\n"
+        "Сейчас <b>+18 °C</b>, слабый дождь. Днём до <b>+24 °C</b>.\n"
         "Осадки: днём — до 80%, вечером — до 60%."
     )
 
@@ -519,7 +533,7 @@ def test_format_location_forecast_describes_current_not_daily_weather(
     )
 
     assert result.startswith(f"🌧 <b>{escaped_name}</b>\n")
-    assert "Сейчас 17°, слабый дождь. Днём до 21°." in result
+    assert "Сейчас <b>+17 °C</b>, слабый дождь. Днём до <b>+21 °C</b>." in result
     assert "ясно" not in result
 
 
@@ -635,8 +649,12 @@ def test_build_weather_report_keeps_partial_success_for_malformed_payload(
 
     assert result.count("<b>Прогноз погоды</b>") == 1
     assert "⚠️ <b>Сломанный</b>" in result
-    assert "☀️ <b>Исправный</b>" in result
+    assert (
+        "☀️ <b>Исправный</b>\nСейчас <b>+18 °C</b>, ясно. Днём до <b>+24 °C</b>."
+        in result
+    )
     assert result.count(weather_service.OPEN_METEO_ATTRIBUTION) == 1
+    assert result.endswith("\n\n<i>Данные Open-Meteo</i>")
 
 
 def test_format_location_forecast_uses_target_time_for_periods() -> None:
@@ -710,35 +728,35 @@ def test_get_daily_forecast_index_rejects_missing_target_date() -> None:
             "Asia/Yekaterinburg",
             "2026-07-07T15:59:59+00:00",
             "2026-07-07T20:56",
-            "Днём до 24°.",
+            "Днём до <b>+24 °C</b>.",
             "Осадки: вечером — до 55%, ночью — до 70%.",
         ),
         (
             "Asia/Yekaterinburg",
             "2026-07-07T16:00:00+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до 20°.",
+            "Завтра днём до <b>+20 °C</b>.",
             "Осадки: ночью — до 70%, утром — до 40%.",
         ),
         (
             "Asia/Yekaterinburg",
             "2026-07-07T16:00:01+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до 20°.",
+            "Завтра днём до <b>+20 °C</b>.",
             "Осадки: ночью — до 70%, утром — до 40%.",
         ),
         (
             "Europe/Moscow",
             "2026-07-07T16:00:00+00:00",
             "2026-07-07T18:56",
-            "Днём до 24°.",
+            "Днём до <b>+24 °C</b>.",
             "Осадки: вечером — до 99%, ночью — до 70%.",
         ),
         (
             "Europe/Moscow",
             "2026-07-07T18:00:00+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до 20°.",
+            "Завтра днём до <b>+20 °C</b>.",
             "Осадки: ночью — до 70%, утром — до 40%.",
         ),
     ],
@@ -783,5 +801,5 @@ def test_format_location_forecast_switches_day_at_21_in_each_location_timezone(
         target_time_utc=datetime.fromisoformat(target_time),
     )
 
-    assert f"Сейчас 18°, ясно. {expected_day}" in result
+    assert f"Сейчас <b>+18 °C</b>, ясно. {expected_day}" in result
     assert result.endswith(expected_precipitation)

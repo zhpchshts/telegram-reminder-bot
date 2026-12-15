@@ -25,7 +25,7 @@ from app.constants import MAX_WEATHER_LOCATIONS, WEATHER_LOCATION_MAX_LENGTH
 GEOCODING_API_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_API_URL = "https://api.open-meteo.com/v1/forecast"
 
-OPEN_METEO_ATTRIBUTION = "Источник: Open-Meteo"
+OPEN_METEO_ATTRIBUTION = "Данные Open-Meteo"
 WEATHER_REQUEST_TIMEOUT_SECONDS = 4
 WEATHER_REQUEST_ATTEMPTS = 3
 WEATHER_REQUEST_RETRY_DELAYS_SECONDS = (1, 2)
@@ -228,7 +228,7 @@ def build_weather_report(
         [
             "<b>Прогноз погоды</b>",
             *location_blocks,
-            OPEN_METEO_ATTRIBUTION,
+            f"<i>{OPEN_METEO_ATTRIBUTION}</i>",
         ]
     )
 
@@ -671,7 +671,9 @@ def format_temperature(value: object) -> str:
             retryable=True,
         )
 
-    return f"{round(temperature)}°"
+    degrees = round(temperature)
+    sign = "+" if degrees > 0 else ""
+    return f"<b>{sign}{degrees} °C</b>"
 
 
 def format_weather_code(value: object) -> str:

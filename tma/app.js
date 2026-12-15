@@ -492,12 +492,11 @@ function showListAndRestoreFocus(options = {}) {
 
 function getStartAtFieldElements() {
   return [
-    elements.startAt,
     elements.startDate,
     elements.startTime,
     elements.yearlyMonth,
     elements.yearlyDay,
-  ];
+  ].filter(Boolean);
 }
 
 function isEditMode() {
@@ -668,22 +667,32 @@ function hideStatus(screenName = state.currentScreen) {
   }
 }
 
-function showStartAtError(message) {
+function setStartAtError(message, fields = []) {
   elements.startAtError.textContent = message;
-  elements.startAtError.hidden = false;
+  elements.startAtError.hidden = !message;
 
-  for (const element of getStartAtFieldElements()) {
-    element?.setAttribute("aria-invalid", "true");
+  for (const field of getStartAtFieldElements()) {
+    const descriptions = [];
+    if (field === elements.startDate || field === elements.startTime) {
+      descriptions.push(elements.startAtHint.id);
+    }
+    // Errors about the combined date and time apply to all active parts.
+    if (message && !field.disabled && (!fields.length || fields.includes(field))) {
+      field.setAttribute("aria-invalid", "true");
+      descriptions.push(elements.startAtError.id);
+    } else {
+      field.removeAttribute("aria-invalid");
+    }
+    if (descriptions.length) {
+      field.setAttribute("aria-describedby", descriptions.join(" "));
+    } else {
+      field.removeAttribute("aria-describedby");
+    }
   }
 }
 
 function clearStartAtError() {
-  elements.startAtError.textContent = "";
-  elements.startAtError.hidden = true;
-
-  for (const element of getStartAtFieldElements()) {
-    element?.removeAttribute("aria-invalid");
-  }
+  setStartAtError("");
 }
 
 function showReminderTextError(message) {
@@ -1066,7 +1075,7 @@ function handleError(error) {
   }
   if (isStartAtPastError(error)) {
     hideStatus();
-    showStartAtError(buildStartAtPastMessage());
+    setStartAtError(buildStartAtPastMessage());
     focusStartAtField();
     return;
   }
@@ -1177,6 +1186,7 @@ function showPreview(preview) {
   }
   elements.preview.append(grid);
   elements.preview.hidden = false;
+  return next;
 }
 
 function hidePreview() {
@@ -2115,7 +2125,25 @@ function hasValidStartAtValue() {
   return !Number.isNaN(date.getTime());
 }
 
-function getStartAtValidationMessage() {
+function getStartAtValidationMessage(missing) {
+  if (missing.length === 1) {
+    const [field] = missing;
+    if (field === elements.startTime) {
+      return isRepeatingEdit()
+        ? "Укажи время уведомления."
+        : "Укажи время первого срабатывания.";
+    }
+    if (field === elements.startDate) {
+      return "Укажи дату первого срабатывания.";
+    }
+    if (field === elements.yearlyMonth) {
+      return "Укажи месяц ежегодного уведомления.";
+    }
+    if (field === elements.yearlyDay) {
+      return "Укажи день ежегодного уведомления.";
+    }
+  }
+
   if (!isRepeatingEdit()) {
     return "Укажи первое срабатывание.";
   }
@@ -2216,8 +2244,11 @@ function getReminderFormErrors() {
   }
 
   if (!hasValidStartAtValue()) {
-    const message = getStartAtValidationMessage();
-    showStartAtError(message);
+    const missing = getStartAtFieldElements().filter(
+      (field) => !field.disabled && !field.value,
+    );
+    const message = getStartAtValidationMessage(missing);
+    setStartAtError(message, missing);
     errors.push(message);
   }
 
@@ -2488,7 +2519,7 @@ async function previewReminder() {
         return;
       }
 
-      showPreview(preview);
+      const delivery = showPreview(preview);
       renderNextNotification(
         preview.next_run_at,
         preview.timezone_name ||
@@ -2496,13 +2527,9 @@ async function previewReminder() {
           state.context?.timezone_name,
         preview.next_run_notice,
       );
-      if (!isElementInViewport(elements.saveButton)) {
-        elements.saveButton.scrollIntoView({ block: "nearest" });
-      }
-      // For long reminders keep the calculated delivery in view, after the text.
-      if (!isElementInViewport(elements.preview)) {
-        elements.preview.scrollIntoView({ block: "end" });
-      }
+      // The full text may span several screens. Prioritize the time if space runs out.
+      elements.saveButton.scrollIntoView({ block: "nearest" });
+      delivery.scrollIntoView({ block: "nearest" });
     },
   );
 }
@@ -2781,6 +2808,8 @@ async function deleteReminder(reminder, invoker) {
   }
 
   let shouldRestoreInvokerFocus = false;
+  const card = invoker.closest(".reminder-card");
+  card.setAttribute("aria-busy", "true");
   setBusy(true);
   showReminderStatus(reminder.id, "Удаляем…", "info");
   revealStatus(elements.listStatus);
@@ -2828,6 +2857,7 @@ async function deleteReminder(reminder, invoker) {
       shouldRestoreInvokerFocus = true;
     }
   } finally {
+    card.removeAttribute("aria-busy");
     setBusy(false);
     if (shouldRestoreInvokerFocus && invoker?.isConnected) {
       window.requestAnimationFrame(() =>
@@ -3107,6 +3137,18 @@ on(elements.chatTimezoneName, "input", () => {
   }
 });
 on(elements.themeToggleButton, "click", toggleTheme);
+// A missing required picker stops the browser before the submit handler runs.
+for (const field of [elements.startDate, elements.startTime]) {
+  on(field, "invalid", (event) => {
+    if (!field.validity.valueMissing) {
+      return;
+    }
+    event.preventDefault();
+    if (field === elements.form.querySelector("input:invalid, select:invalid, textarea:invalid")) {
+      validateReminderForm();
+    }
+  });
+}
 on(elements.startAt, "input", clearStartAtError);
 on(elements.startDate, "input", clearStartAtErrorAndSync);
 on(elements.startTime, "input", clearStartAtErrorAndSync);

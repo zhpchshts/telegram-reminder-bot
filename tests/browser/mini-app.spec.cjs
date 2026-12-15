@@ -269,6 +269,70 @@ test('correcting each field updates only the remaining validation errors without
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
 });
 
+for (const [mode, field, message] of [
+  ['create', 'start-time', 'Укажи время первого срабатывания.'],
+  ['create', 'start-date', 'Укажи дату первого срабатывания.'],
+  ['yearly edit', 'start-time', 'Укажи время уведомления.'],
+  ['yearly edit', 'yearly-month', 'Укажи месяц ежегодного уведомления.'],
+  ['yearly edit', 'yearly-day', 'Укажи день ежегодного уведомления.'],
+]) {
+  test(`${mode} preview focuses and marks only the missing ${field}`, async ({ page, fixture }) => {
+    const yearly = mode === 'yearly edit';
+    if (yearly) fixture.store.reset({ reminders: [reminder({ schedule_type: 'yearly_date', is_repeating: true })] });
+    await openApp(page, fixture);
+    if (yearly) await content(page).click();
+    else await createDraft(page);
+
+    const missing = page.locator(`#${field}`);
+    const setValue = (value) => field.startsWith('yearly-') ? missing.selectOption(value) : missing.fill(value);
+    const original = await missing.inputValue();
+    await setValue('');
+    await page.locator('#preview-button').click();
+    const error = page.locator('#start-at-field #start-at-error');
+    const invalid = page.locator('#reminder-form [aria-invalid="true"]');
+    await expect(missing).toBeFocused();
+    await expect(missing).toHaveAttribute('aria-invalid', 'true');
+    await expect(invalid).toHaveCount(1);
+    await expect(error).toBeVisible();
+    await expect(error).toHaveText(message);
+    await expect(missing).toHaveAccessibleDescription(new RegExp(message));
+    await expect(page.locator('[aria-describedby~="start-at-error"]')).toHaveCount(1);
+    await expect(page.locator('#form-status')).toBeHidden();
+    expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+
+    await setValue(original);
+    await expect(error).toBeHidden();
+    await expect(invalid).toHaveCount(0);
+  });
+}
+
+test('saving an incomplete date and time moves the error to the remaining empty field', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  const date = page.locator('#start-date');
+  const time = page.locator('#start-time');
+  const error = page.locator('#start-at-error');
+  await date.fill('');
+  await time.fill('');
+  await page.locator('#save-button').click();
+  await expect(date).toBeFocused();
+  await expect(date).toHaveAttribute('aria-invalid', 'true');
+  await expect(time).toHaveAttribute('aria-invalid', 'true');
+
+  await date.fill('2035-05-20');
+  await expect(date).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(error).toHaveText('Укажи время первого срабатывания.');
+  await page.locator('#save-button').click();
+  await expect(time).toBeFocused();
+  await expect(error).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
+  await time.fill('12:00');
+  await expect(error).toBeHidden();
+  await page.locator('#save-button').click();
+  await expect(content(page)).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(1);
+});
+
 for (const theme of ['light', 'dark']) {
   test(`inline date errors are distinct from hints and clear on correction in ${theme}`, async ({ page, fixture }) => {
     await page.emulateMedia({ colorScheme: theme });
@@ -352,6 +416,12 @@ test('long list shows create, edit and delete feedback next to the focused remin
     await expect(status).toHaveText('Удаляем…');
     await expect(status).toBeInViewport({ ratio: 1 });
     await expect(menu(page, 16)).toBeDisabled();
+    await expect(card(page, 16)).toHaveAttribute('aria-busy', 'true');
+    await expect(content(page, 16)).not.toHaveCSS('opacity', '1');
+    for (const neighbor of [content(page, 15), menu(page, 15)]) {
+      await expect(neighbor).toBeDisabled();
+      await expect(neighbor).toHaveCSS('opacity', '1');
+    }
   });
   await expectResult(15, 'Напоминание удалено.');
   await expect(card(page, 16)).toHaveCount(0);
@@ -375,6 +445,9 @@ test('failed delete leaves the error and trigger visible at the end of a long li
   await expect(page.locator('#list-status')).toContainText('временно недоступен');
   await expect(page.locator('#list-status')).toBeInViewport({ ratio: 1 });
   await expect(menu(page, 15)).toBeInViewport({ ratio: 1 });
+  await expect(card(page, 15)).not.toHaveAttribute('aria-busy', 'true');
+  await expect(content(page, 15)).toBeEnabled();
+  await expect(content(page, 15)).toHaveCSS('opacity', '1');
   expect(fixture.store.reminders).toHaveLength(15);
 });
 
@@ -1177,7 +1250,29 @@ test('the delivery stays visible even when preview text is taller than the windo
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview .preview-next')).toBeInViewport({ ratio: 1 });
   await expect(page.locator('#preview-button')).toBeFocused();
+  await expect(page.locator('#preview-button')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#save-button')).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
+test('long edit preview keeps delivery and both action rows inside the safe area', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 360, height: 610 });
+  const text = 'Проверить документы перед поездкой. '.repeat(45).trim();
+  fixture.store.reset({ reminders: [reminder({ reminder_text: text })] });
+  await openApp(page, fixture);
+  await page.locator('html').evaluate((root) => {
+    root.style.setProperty('--tg-content-safe-area-inset-bottom', '32px');
+  });
+  await content(page).click();
+  await page.locator('#preview-button').click();
+  await expect(page.locator('.preview-title')).toHaveText(text);
+  await expect(page.locator('.preview-next')).toBeInViewport({ ratio: 1 });
+  for (const id of ['#preview-button', '#save-button', '#cancel-edit-button']) {
+    const button = page.locator(id);
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = await button.boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual(610 - 32);
+  }
 });
 
 test('a rejected save clears the expired preview while keeping the selected time', async ({ page, fixture }) => {

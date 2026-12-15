@@ -870,6 +870,10 @@ input[type="time"]::-webkit-calendar-picker-indicator {
   min-width: min(100%, 9.5em);
 }
 
+#save-button {
+  scroll-margin-bottom: calc(8px + var(--app-safe-area-bottom));
+}
+
 .form.is-editing .form-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1064,6 +1068,11 @@ a:focus-visible,
   gap: 10px;
 }
 
+/* Deletion locks the whole list, but only the affected card should dim. */
+.reminders-list:has(> [aria-busy="true"]) .reminder-card:not([aria-busy="true"]) button:disabled {
+  opacity: 1;
+}
+
 .reminder-card {
   position: relative;
   display: grid;
@@ -1146,6 +1155,7 @@ a:focus-visible,
 
 .preview-next {
   font-size: 13px;
+  scroll-margin-top: var(--app-safe-area-top);
 }
 
 .preview-next .delivery-label {

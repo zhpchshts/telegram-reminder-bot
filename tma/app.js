@@ -134,9 +134,7 @@ function applyTheme(theme) {
   const nextThemeLabel = isDark
     ? "Включить светлую тему"
     : "Включить тёмную тему";
-  const themeIcon = elements.themeToggleButton.querySelector(
-    "[aria-hidden='true']",
-  );
+  const themeIcon = elements.themeToggleButton.querySelector("use");
 
   elements.themeToggleButton.setAttribute("aria-pressed", String(isDark));
   elements.themeToggleButton.setAttribute("aria-label", nextThemeLabel);
@@ -146,11 +144,7 @@ function applyTheme(theme) {
     elements.themeToggleLabel.textContent = nextThemeLabel;
   }
 
-  if (themeIcon) {
-    themeIcon.textContent = isDark ? "☀" : "☾";
-  } else {
-    elements.themeToggleButton.textContent = isDark ? "☀" : "☾";
-  }
+  themeIcon?.setAttribute("href", isDark ? "#icon-sun" : "#icon-moon");
 }
 
 function initTheme() {
@@ -177,6 +171,8 @@ const state = {
   openActionBlock: null,
   editingReminderRevision: null,
   pendingCreateRequest: null,
+  hasLocalErrors: false,
+  serverValidation: null,
 };
 
 function byId(id) {
@@ -214,6 +210,7 @@ const elements = {
   deviceTimezoneName: byId("device-timezone-name"),
   useDeviceTimezoneButton: byId("use-device-timezone-button"),
   timezoneForm: byId("timezone-form"),
+  timezoneSaveButton: byId("timezone-save-button"),
   chatTimezoneName: byId("chat-timezone-name"),
   reloadButton: byId("reload-button"),
   settingsButton: byId("settings-button"),
@@ -483,6 +480,7 @@ function restoreListPositionAndFocus({
       target?.scrollIntoView({ block: "center", behavior: "auto" });
     }
 
+    revealStatus(elements.listStatus);
     window.requestAnimationFrame(() => target?.focus({ preventScroll: true }));
   });
 }
@@ -579,6 +577,7 @@ function updateStartAtFields() {
 
 function updateFormEditability() {
   const isEdit = isEditMode();
+  elements.form.classList.toggle("is-editing", isEdit);
 
   if (elements.reminderKind) {
     elements.reminderKind.disabled = isEdit;
@@ -611,15 +610,45 @@ function updateFormEditability() {
   updateStartAtFields();
 }
 
-function showStatus(message, type = "success", screenName = state.currentScreen) {
+function revealStatus(status) {
+  if (status.hidden) {
+    return;
+  }
+  // Inserting a message above the last card can push it below the viewport.
+  if (status.parentElement === elements.remindersList) {
+    status.nextElementSibling?.scrollIntoView({ block: "nearest" });
+  }
+  if (!isElementInViewport(status)) {
+    status.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function showStatus(
+  message,
+  type = "success",
+  screenName = state.currentScreen,
+  { reveal = true } = {},
+) {
   const status = getStatusElement(screenName);
   if (!status) {
     return;
   }
 
-  status.textContent = message;
+  if (status.textContent !== message) {
+    status.textContent = message;
+  }
   status.className = `status ${type}`;
   status.hidden = false;
+  if (reveal) {
+    revealStatus(status);
+  }
+}
+
+function showReminderStatus(reminderId, message, type = "success") {
+  const card = getReminderContentButton(reminderId)?.closest(".reminder-card");
+  (card || elements.createReminderButton).before(elements.listStatus);
+  // The final result is brought into view together with the restored card.
+  showStatus(message, type, "list", { reveal: false });
 }
 
 function hideStatus(screenName = state.currentScreen) {
@@ -631,6 +660,12 @@ function hideStatus(screenName = state.currentScreen) {
   status.hidden = true;
   status.textContent = "";
   status.className = "status";
+  if (screenName === "list" && status.parentElement === elements.remindersList) {
+    elements.createReminderButton.before(status);
+  }
+  if (screenName === "settings") {
+    elements.chatTimezoneName.removeAttribute("aria-invalid");
+  }
 }
 
 function showStartAtError(message) {
@@ -664,8 +699,14 @@ function clearReminderTextError() {
 }
 
 function clearFieldErrors() {
+  state.hasLocalErrors = false;
+  state.serverValidation = null;
   clearStartAtError();
   clearReminderTextError();
+  for (const field of elements.form.querySelectorAll('[aria-errormessage="form-status"]')) {
+    field.removeAttribute("aria-invalid");
+    field.removeAttribute("aria-errormessage");
+  }
 }
 
 function setStartAtValue(value) {
@@ -886,13 +927,11 @@ const VALIDATION_FIELD_LABELS = {
   repeat_interval_minutes: "Интервал повтора до выполнения",
 };
 
-function getValidationFieldLabel(issue) {
+function getValidationFieldName(issue) {
   const location = Array.isArray(issue?.loc) ? issue.loc : [];
-  const fieldName = [...location]
+  return [...location]
     .reverse()
     .find((part) => typeof part === "string" && part !== "body");
-
-  return VALIDATION_FIELD_LABELS[fieldName] || "Поле формы";
 }
 
 function getValidationIssueMessage(issue) {
@@ -916,10 +955,10 @@ function buildValidationErrorMessage(detail) {
     return "Проверь заполнение полей формы и попробуй ещё раз.";
   }
 
-  const issues = detail.map(
-    (issue) =>
-      `• ${getValidationFieldLabel(issue)}: ${getValidationIssueMessage(issue)}`,
-  );
+  const issues = detail.map((issue) => {
+    const label = VALIDATION_FIELD_LABELS[getValidationFieldName(issue)] || "Поле формы";
+    return `• ${label}: ${getValidationIssueMessage(issue)}`;
+  });
 
   return ["Проверь данные формы:", ...issues].join("\n");
 }
@@ -1032,11 +1071,15 @@ function handleError(error) {
     return;
   }
   if (isInvalidTimezoneError(error)) {
-    showStatus(buildInvalidTimezoneMessage(), "error");
     if (state.currentScreen === "settings") {
-      elements.chatTimezoneName.focus();
+      showTimezoneError(buildInvalidTimezoneMessage());
+    } else {
+      showStatus(buildInvalidTimezoneMessage(), "error");
     }
     return;
+  }
+  if (error?.status === 422 && Array.isArray(error.detail) && state.currentScreen === "form") {
+    state.serverValidation = { issues: error.detail, payload: buildRequestPayload() };
   }
   showStatus(getUserFacingErrorMessage(error), "error");
 }
@@ -1062,6 +1105,10 @@ async function withReminderFormPending(button, pendingText, action) {
 
   try {
     return await action();
+  } catch (error) {
+    // A rejected save can invalidate a previously calculated delivery.
+    hidePreview();
+    throw error;
   } finally {
     elements.formFieldset.disabled = false;
     elements.form.setAttribute("aria-busy", "false");
@@ -1074,60 +1121,61 @@ async function withReminderFormPending(button, pendingText, action) {
   }
 }
 
+function getCompletionLabel(reminder) {
+  const interval = (state.reminderOptions?.completion_repeat_intervals || []).find(
+    (option) => Number(option.value) === Number(reminder.repeat_interval_minutes),
+  );
+  const label = interval?.label || `${reminder.repeat_interval_minutes} мин.`;
+  return `До выполнения · ${label}`;
+}
+
 function showPreview(preview) {
-  const period = preview.period || "одноразовое";
   const timezoneName =
     preview.timezone_name ||
     elements.timezoneName.value ||
     state.context?.timezone_name;
-  const reminderKind = preview.reminder_kind || getReminderKind();
   const isRecurringEdit = isRepeatingEdit();
-  const notificationAt = isRecurringEdit
-    ? preview.next_run_at
-    : preview.next_run_at || preview.start_at;
-  const notificationLabel = isRecurringEdit
-    ? "Следующее уведомление"
-    : "Первое срабатывание";
-  const autoDeleteChip = preview.delete_after_two_days
-    ? `<span class="preview-chip">Автоудаление: ${
-        preview.requires_completion ? "после выполнения" : "через 2 суток"
-      }</span>`
-    : "";
-  const completionInterval = (
-    state.reminderOptions?.completion_repeat_intervals || []
-  ).find(
-    (option) =>
-      Number(option.value) === Number(preview.repeat_interval_minutes),
+  const next = document.createElement("div");
+  next.className = "preview-next";
+  renderDeliveryTime(
+    next,
+    isRecurringEdit ? "Следующее уведомление" : "Первое срабатывание",
+    isRecurringEdit ? preview.next_run_at : preview.next_run_at || preview.start_at,
+    timezoneName,
   );
-  const completionChip = preview.requires_completion
-    ? `<span class="preview-chip">До выполнения · ${escapeHtml(
-        completionInterval?.label || `${preview.repeat_interval_minutes} мин.`,
-      )}</span>`
-    : "";
-  const scheduleNotice = preview.next_run_notice
-    ? `<span class="preview-next">${escapeHtml(preview.next_run_notice)}</span>`
-    : "";
 
-  elements.preview.innerHTML = `
-    <div class="preview-label">Предпросмотр</div>
-    <div class="preview-title">${escapeHtml(preview.reminder_text)}</div>
-    <div class="preview-grid">
-      <span class="preview-chip">${escapeHtml(
-        getReminderKindLabel(reminderKind),
-      )}</span>
-      <span class="preview-chip">${escapeHtml(period)}</span>
-      ${autoDeleteChip}
-      ${completionChip}
-      <span class="preview-next">${notificationLabel}: ${escapeHtml(
-        formatDateTimeWithConditionalTimezone(
-          notificationAt,
-          timezoneName,
-        ),
-      )}</span>
-      ${scheduleNotice}
-    </div>
-  `;
+  const chips = [
+    getReminderKindLabel(preview.reminder_kind || getReminderKind()),
+    preview.schedule_type === "once" ? "Один раз" : preview.period || "одноразовое",
+  ];
+  if (preview.delete_after_two_days) {
+    chips.push(
+      preview.requires_completion
+        ? "Автоудаление: после выполнения"
+        : "Автоудаление: через 2 суток",
+    );
+  }
+  if (preview.requires_completion) {
+    chips.push(getCompletionLabel(preview));
+  }
 
+  const grid = document.createElement("div");
+  grid.className = "preview-grid";
+  for (const label of chips) {
+    grid.append(createTextElement("span", "preview-chip", label));
+  }
+
+  elements.preview.replaceChildren(
+    createTextElement("div", "preview-label", "Предпросмотр"),
+    createTextElement("div", "preview-title", preview.reminder_text),
+    next,
+  );
+  if (preview.next_run_notice) {
+    elements.preview.append(
+      createTextElement("div", "schedule-notice", preview.next_run_notice),
+    );
+  }
+  elements.preview.append(grid);
   elements.preview.hidden = false;
 }
 
@@ -1294,15 +1342,6 @@ function updateCompletionFields() {
   }
 }
 
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
-
 class ApiRequestError extends Error {
   constructor(
     message,
@@ -1453,6 +1492,7 @@ async function bootstrapApp() {
   } else {
     state.listScrollY = window.scrollY;
     hideStatus("list");
+    showStatus("Обновляем список…", "info", "list");
   }
 
   setBootstrapLoading(true);
@@ -1501,14 +1541,18 @@ function renderContext() {
   const title = getChatDisplayTitle();
   const timezoneName = state.context.timezone_name;
 
-  elements.chatTitle.textContent = title;
+  const deviceTimezone = getDeviceTimezone();
+  elements.chatTitle.textContent =
+    deviceTimezone && timezoneName && deviceTimezone !== timezoneName
+      ? `${title} · ${timezoneName}`
+      : title;
   elements.formChatTitle.textContent = title;
   elements.formChatTitle.title = title;
   elements.settingsChatTitle.textContent = title;
   elements.settingsChatTitle.title = title;
 
   if (elements.timezoneSummaryText) {
-    elements.timezoneSummaryText.textContent = `Текущая таймзона: ${timezoneName}`;
+    elements.timezoneSummaryText.textContent = timezoneName;
   }
 
   elements.chatTimezoneName.value = timezoneName;
@@ -1521,7 +1565,10 @@ function renderStartAtHint() {
   const timezoneName =
     elements.timezoneName.value || state.context?.timezone_name;
 
-  elements.startAtHint.textContent = `Таймзона: ${timezoneName}`;
+  const label = shouldShowTimezoneSuffix(timezoneName)
+    ? "Часовой пояс напоминания"
+    : "Часовой пояс чата";
+  elements.startAtHint.textContent = `${label} · ${timezoneName}`;
 }
 
 function hideNextNotification() {
@@ -1534,9 +1581,10 @@ function hideNextNotification() {
   }
 }
 
-function renderNextNotification(value, timezoneName) {
+function renderNextNotification(value, timezoneName, notice) {
   if (
-    !isRepeatingEdit() ||
+    !isEditMode() ||
+    (!isRepeatingReminder() && !notice) ||
     !value ||
     !elements.nextNotificationField ||
     !elements.nextNotificationValue
@@ -1545,17 +1593,21 @@ function renderNextNotification(value, timezoneName) {
     return;
   }
 
-  elements.nextNotificationValue.textContent =
-    formatDateTimeWithConditionalTimezone(value, timezoneName);
+  renderDeliveryTime(elements.nextNotificationValue, "", value, timezoneName);
+  if (notice) {
+    elements.nextNotificationValue.append(
+      createTextElement("span", "schedule-notice", notice),
+    );
+  }
   elements.nextNotificationField.hidden = false;
 }
 
 function markNextNotificationForPreview() {
-  if (
-    !isRepeatingEdit() ||
-    !elements.nextNotificationField ||
-    !elements.nextNotificationValue
-  ) {
+  if (!isRepeatingEdit()) {
+    hideNextNotification();
+    return;
+  }
+  if (!elements.nextNotificationField || !elements.nextNotificationValue) {
     return;
   }
 
@@ -1589,9 +1641,11 @@ function renderDeviceTimezoneSuggestion() {
   elements.deviceTimezoneBlock.hidden = false;
 
   const isCurrentTimezone = deviceTimezone === state.context?.timezone_name;
+  // Keep a matching zone inactive when setBusy re-enables individual buttons.
+  elements.deviceTimezoneBlock.disabled = isCurrentTimezone;
   elements.useDeviceTimezoneButton.textContent = isCurrentTimezone
-	? "Используется"
-	: "Использовать";
+    ? "Совпадает с поясом чата"
+    : "Применить к чату";
 }
 
 function renderOptions() {
@@ -1677,11 +1731,22 @@ function createTextElement(tagName, className, textContent) {
   return element;
 }
 
-function createButton(className, textContent, onClick) {
+function createIcon(name, className = "icon") {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(svgNS, "svg");
+  icon.setAttribute("class", className);
+  icon.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(svgNS, "use");
+  use.setAttribute("href", `#icon-${name}`);
+  icon.append(use);
+  return icon;
+}
+
+function createButton(className, content, onClick) {
   const button = document.createElement("button");
   button.className = className;
   button.type = "button";
-  button.textContent = textContent;
+  button.append(content);
   button.addEventListener("click", onClick);
   return button;
 }
@@ -1711,11 +1776,21 @@ function toggleActionBlock({ button, block, wrapper, firstAction }) {
   block.hidden = false;
   button.setAttribute("aria-expanded", "true");
   state.openActionBlock = { button, block, wrapper };
-  window.requestAnimationFrame(() => firstAction.focus());
+  const { top, bottom } = wrapper.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - bottom;
+  block.classList.toggle(
+    "opens-above",
+    spaceBelow < block.offsetHeight + 4 && top > spaceBelow,
+  );
+  if (!isElementInViewport(block)) {
+    block.scrollIntoView({ block: "nearest" });
+  }
+  firstAction.focus({ preventScroll: true });
 }
 
 function renderReminders() {
   closeActionBlock({ restoreFocus: false });
+  hideStatus("list");
   elements.remindersList.replaceChildren();
   updateRemindersCount();
 
@@ -1723,7 +1798,7 @@ function renderReminders() {
     const empty = document.createElement("article");
     empty.className = "empty-state";
     empty.append(
-      createTextElement("div", "empty-state-icon", "🌸"),
+      createIcon("flower", "empty-state-icon"),
       createTextElement("h3", "", "Пока нет активных напоминаний"),
       createTextElement(
         "p",
@@ -1750,13 +1825,6 @@ function createReminderCard(reminder) {
   contentButton.className = "reminder-content-button";
   contentButton.type = "button";
   contentButton.dataset.reminderContentId = String(reminder.id);
-  contentButton.setAttribute(
-    "aria-label",
-    `Изменить напоминание: ${buildTextExcerpt(
-      reminder.reminder_text,
-      ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH,
-    )}`,
-  );
   contentButton.addEventListener("click", () =>
     openReminderEditor(reminder, "card"),
   );
@@ -1773,10 +1841,7 @@ function createReminderCard(reminder) {
   if (reminder.schedule_type === "once" && reminder.awaiting_completion) {
     nextRun.textContent = "Ожидает выполнения";
   } else if (reminder.next_run_at) {
-    nextRun.textContent = `Следующее: ${formatDateTimeWithConditionalTimezone(
-      reminder.next_run_at,
-      timezoneName,
-    )}`;
+    renderDeliveryTime(nextRun, "Следующее", reminder.next_run_at, timezoneName);
   } else {
     nextRun.textContent = "Не запланировано";
   }
@@ -1795,22 +1860,24 @@ function createReminderCard(reminder) {
   }
 
   if (reminder.requires_completion) {
-    const intervalOption = (
-      state.reminderOptions?.completion_repeat_intervals || []
-    ).find(
-      (option) =>
-        Number(option.value) === Number(reminder.repeat_interval_minutes),
-    );
     specialStates.append(
-      createTextElement(
-        "span",
-        "reminder-chip",
-        `До выполнения · ${intervalOption?.label || `${reminder.repeat_interval_minutes} мин.`}`,
-      ),
+      createTextElement("span", "reminder-chip", getCompletionLabel(reminder)),
     );
   }
 
+  contentButton.setAttribute(
+    "aria-label",
+    `Изменить напоминание: ${buildTextExcerpt(
+      reminder.reminder_text,
+      ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH,
+    )}. ${nextRun.textContent}`,
+  );
   contentButton.append(title, nextRun);
+  if (reminder.next_run_notice) {
+    contentButton.append(
+      createTextElement("span", "schedule-notice", reminder.next_run_notice),
+    );
+  }
   if (reminder.last_sent_at) {
     const lastSent = createTextElement(
       "time",
@@ -1827,11 +1894,6 @@ function createReminderCard(reminder) {
     contentButton.append(lastSent);
   }
   contentButton.append(period);
-  if (reminder.next_run_notice) {
-    contentButton.append(
-      createTextElement("span", "reminder-next-run", reminder.next_run_notice),
-    );
-  }
   if (specialStates.childElementCount) {
     contentButton.append(specialStates);
   }
@@ -1852,7 +1914,7 @@ function createReminderCard(reminder) {
 
   const menuButton = createButton(
     "secondary-button reminder-menu-button",
-    "⋯",
+    createIcon("menu"),
     () => toggleActionBlock({
       button: menuButton,
       block: actionBlock,
@@ -2065,29 +2127,40 @@ function getStartAtValidationMessage() {
   return "Укажи время уведомления.";
 }
 
+function showTimezoneError(message) {
+  elements.chatTimezoneName.setAttribute("aria-invalid", "true");
+  elements.chatTimezoneName.focus();
+  showStatus(message, "error", "settings");
+}
+
 function validateTimezoneForm() {
   if (!elements.chatTimezoneName.value.trim()) {
-    showStatus("Укажи таймзону чата.", "error");
+    showTimezoneError("Укажи таймзону чата.");
     return false;
   }
 
   return true;
 }
 
-function validateReminderForm() {
+function validateReminderForm({ reveal = true } = {}) {
   clearFieldErrors();
 
   const errors = getReminderFormErrors();
-
-  if (errors.length) {
-    showStatus(errors.join("\n"), "error");
-    if (!elements.reminderTextError.hidden) {
-      elements.reminderText.focus();
-    }
-    return false;
+  state.hasLocalErrors = errors.length > 0;
+  const hasInlineError = !elements.reminderTextError.hidden || !elements.startAtError.hidden;
+  if (errors.length > 1 || (errors.length === 1 && !hasInlineError)) {
+    showStatus(errors.join("\n"), "error", "form", { reveal });
+  } else {
+    hideStatus("form");
   }
-
-  return true;
+  if (reveal && state.hasLocalErrors) {
+    const firstInvalid = elements.form.querySelector(
+      '[aria-invalid="true"]:not(:disabled):not([type="hidden"])',
+    );
+    firstInvalid?.focus();
+    firstInvalid?.scrollIntoView({ block: "nearest" });
+  }
+  return !state.hasLocalErrors;
 }
 
 function getReminderFormErrors() {
@@ -2143,7 +2216,9 @@ function getReminderFormErrors() {
   }
 
   if (!hasValidStartAtValue()) {
-    errors.push(getStartAtValidationMessage());
+    const message = getStartAtValidationMessage();
+    showStartAtError(message);
+    errors.push(message);
   }
 
   if (!elements.timezoneName.value.trim()) {
@@ -2156,35 +2231,41 @@ function getReminderFormErrors() {
 }
 
 function addScheduleValidationErrors(errors, scheduleType) {
+  function report(field, message) {
+    field.setAttribute("aria-invalid", "true");
+    field.setAttribute("aria-errormessage", "form-status");
+    errors.push(message);
+  }
+
   if (
     scheduleType === "every_days" &&
     !isPositiveIntegerValue(elements.intervalDays.value)
   ) {
-    errors.push("Для расписания «Каждые N дней» укажи интервал в днях.");
+    report(elements.intervalDays, "Для расписания «Каждые N дней» укажи интервал в днях.");
   }
 
   if (scheduleType === "every_week") {
     if (!isPositiveIntegerValue(elements.intervalWeeks.value)) {
-      errors.push("Для расписания «Каждые N недель» укажи интервал в неделях.");
+      report(elements.intervalWeeks, "Для расписания «Каждые N недель» укажи интервал в неделях.");
     }
 
     if (!elements.dayOfWeek.value) {
-      errors.push("Для расписания «Каждые N недель» выбери день недели.");
+      report(elements.dayOfWeek, "Для расписания «Каждые N недель» выбери день недели.");
     }
   }
 
   if (scheduleType === "monthly_weekday") {
     if (!elements.monthWeekNumber.value) {
-      errors.push("Для расписания по дню недели месяца выбери неделю месяца.");
+      report(elements.monthWeekNumber, "Для расписания по дню недели месяца выбери неделю месяца.");
     }
 
     if (!elements.monthDayOfWeek.value) {
-      errors.push("Для расписания по дню недели месяца выбери день недели.");
+      report(elements.monthDayOfWeek, "Для расписания по дню недели месяца выбери день недели.");
     }
   }
 
   if (scheduleType === "monthly_day" && !elements.monthDay.value) {
-    errors.push("Для расписания по дню месяца выбери день месяца.");
+    report(elements.monthDay, "Для расписания по дню месяца выбери день месяца.");
   }
 }
 
@@ -2286,6 +2367,7 @@ function startEdit(reminder) {
   renderNextNotification(
     reminder.next_run_at,
     reminder.timezone_name || state.context?.timezone_name,
+    reminder.next_run_notice,
   );
 }
 
@@ -2412,12 +2494,23 @@ async function previewReminder() {
         preview.timezone_name ||
           elements.timezoneName.value ||
           state.context?.timezone_name,
+        preview.next_run_notice,
       );
+      if (!isElementInViewport(elements.saveButton)) {
+        elements.saveButton.scrollIntoView({ block: "nearest" });
+      }
+      // For long reminders keep the calculated delivery in view, after the text.
+      if (!isElementInViewport(elements.preview)) {
+        elements.preview.scrollIntoView({ block: "end" });
+      }
     },
   );
 }
 
-async function saveTimezone(statusMessage = "Таймзона чата обновлена.") {
+async function saveTimezone(
+  statusMessage = "Таймзона чата обновлена.",
+  button = elements.timezoneSaveButton,
+) {
   hideStatus("settings");
   clearFieldErrors();
 
@@ -2426,6 +2519,8 @@ async function saveTimezone(statusMessage = "Таймзона чата обно�
   }
 
   const timezoneName = elements.chatTimezoneName.value.trim();
+  const idleText = button.textContent;
+  button.textContent = "Сохраняем…";
   elements.timezoneForm.setAttribute("aria-busy", "true");
   elements.chatTimezoneName.disabled = true;
   try {
@@ -2441,10 +2536,11 @@ async function saveTimezone(statusMessage = "Таймзона чата обно�
     elements.chatTimezoneName.value = timezone.timezone_name;
 
     renderContext();
-    renderDeviceTimezoneSuggestion();
     renderReminders();
     showStatus(statusMessage, "success", "settings");
   } finally {
+    button.textContent = idleText;
+    renderDeviceTimezoneSuggestion();
     elements.chatTimezoneName.disabled = false;
     elements.timezoneForm.setAttribute("aria-busy", "false");
   }
@@ -2459,12 +2555,17 @@ async function useDeviceTimezone() {
   }
 
   elements.chatTimezoneName.value = deviceTimezone;
-  await saveTimezone("Таймзона устройства применена для этого чата.");
+  await saveTimezone(
+    "Таймзона устройства применена для этого чата.",
+    elements.useDeviceTimezoneButton,
+  );
+  if (elements.deviceTimezoneBlock.disabled) {
+    elements.settingsScreenTitle.focus({ preventScroll: true });
+  }
 }
 
 async function saveReminder() {
   hideStatus("form");
-  hidePreview();
   clearFieldErrors();
 
   if (!validateReminderForm()) {
@@ -2529,10 +2630,9 @@ async function saveReminder() {
         reminderId: savedReminder.id,
         mode: isEdit ? "edit" : "create",
       });
-      showStatus(
+      showReminderStatus(
+        savedReminder.id,
         isEdit ? "Напоминание обновлено." : "Напоминание создано.",
-        "success",
-        "list",
       );
     },
   );
@@ -2682,6 +2782,8 @@ async function deleteReminder(reminder, invoker) {
 
   let shouldRestoreInvokerFocus = false;
   setBusy(true);
+  showReminderStatus(reminder.id, "Удаляем…", "info");
+  revealStatus(elements.listStatus);
   try {
     const deleteQuery = new URLSearchParams({
       expected_revision: String(reminder.revision),
@@ -2698,7 +2800,7 @@ async function deleteReminder(reminder, invoker) {
       state.reminders[Math.max(0, oldIndex - 1)] ||
       null;
     renderReminders();
-    showStatus("Напоминание удалено.", "success", "list");
+    showReminderStatus(nextReminder?.id, "Напоминание удалено.");
     restoreListPositionAndFocus({
       reminderId: nextReminder?.id,
       mode: "delete",
@@ -2708,10 +2810,10 @@ async function deleteReminder(reminder, invoker) {
     if (error?.status === 409) {
       try {
         await refreshReminderList();
-        showStatus(
+        showReminderStatus(
+          reminder.id,
           "Напоминание изменилось в другом окне. Список обновлён — проверь данные и повтори удаление.",
           "info",
-          "list",
         );
         restoreListPositionAndFocus({
           reminderId: reminder.id,
@@ -2732,6 +2834,34 @@ async function deleteReminder(reminder, invoker) {
         invoker.focus({ preventScroll: true }),
       );
     }
+  }
+}
+
+function renderDeliveryTime(element, label, value, timezoneName) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) {
+    const prefix = label ? `${label}: ` : "";
+    element.textContent = prefix + formatDateTime(value, timezoneName);
+    return;
+  }
+
+  const timeZone = timezoneName || undefined;
+  const time = date.toLocaleTimeString("ru-RU", { timeZone, timeStyle: "short" });
+  const day = date.toLocaleDateString("ru-RU", { timeZone, dateStyle: "medium" });
+  const delivery = document.createElement("time");
+  delivery.dateTime = value;
+  delivery.append(
+    createTextElement("strong", "delivery-time", time),
+    ` · ${day}`,
+  );
+  element.replaceChildren(delivery);
+  if (label) {
+    const caption = createTextElement("span", "delivery-label", label);
+    caption.prepend(createIcon("clock"));
+    element.prepend(caption, " ");
+  }
+  if (shouldShowTimezoneSuffix(timezoneName)) {
+    element.append(" ", createTextElement("span", "delivery-timezone", timezoneName));
   }
 }
 
@@ -2859,6 +2989,30 @@ function on(element, eventName, handler) {
   element?.addEventListener(eventName, handler);
 }
 
+for (const help of document.querySelectorAll(".auto-delete-help")) {
+  const button = help.querySelector("button");
+  on(button, "click", () => {
+    button.focus({ preventScroll: true });
+    help.dataset.open = String(help.dataset.open !== "true");
+  });
+  // Wait for click: collapsing on pointer-induced blur moves the next control
+  // between pointerdown and pointerup, cancelling its activation.
+  on(document, "click", (event) => {
+    if (!help.contains(event.target)) {
+      delete help.dataset.open;
+    }
+  });
+  on(help, "keydown", (event) => {
+    if (event.key === "Tab") {
+      delete help.dataset.open;
+    }
+    if (event.key === "Escape") {
+      button.focus({ preventScroll: true });
+      help.dataset.open = "false";
+    }
+  });
+}
+
 function onSubmit(form, action) {
   on(form, "submit", (event) => {
     event.preventDefault();
@@ -2889,8 +3043,22 @@ function isReminderScheduleField(element) {
 function handleReminderFormChange(event) {
   hidePreview();
 
-  if ([elements.reminderText, elements.reminderKind].includes(event.target)) {
-    clearReminderTextError();
+  if (state.hasLocalErrors) {
+    validateReminderForm({ reveal: false });
+  } else if (state.serverValidation) {
+    const { issues, payload } = state.serverValidation;
+    const current = buildRequestPayload();
+    const remaining = issues.filter((issue) => {
+      const field = getValidationFieldName(issue);
+      return current[field] === payload[field];
+    });
+    if (!remaining.length) {
+      state.serverValidation = null;
+      hideStatus("form");
+    } else if (remaining.length !== issues.length) {
+      state.serverValidation.issues = remaining;
+      showStatus(buildValidationErrorMessage(remaining), "error", "form", { reveal: false });
+    }
   }
 
   if (!elements.reminderId.value && state.pendingCreateRequest) {
@@ -2933,6 +3101,11 @@ on(elements.createReminderButton, "click", openCreateForm);
 on(elements.settingsButton, "click", openSettings);
 on(elements.formBackButton, "click", cancelForm);
 on(elements.settingsBackButton, "click", closeSettings);
+on(elements.chatTimezoneName, "input", () => {
+  if (elements.chatTimezoneName.hasAttribute("aria-invalid")) {
+    hideStatus("settings");
+  }
+});
 on(elements.themeToggleButton, "click", toggleTheme);
 on(elements.startAt, "input", clearStartAtError);
 on(elements.startDate, "input", clearStartAtErrorAndSync);

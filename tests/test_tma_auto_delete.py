@@ -37,5 +37,5 @@ def test_tma_request_edit_reset_and_card_support_auto_delete() -> None:
     )
     assert "elements.deleteAfterTwoDays.checked = false;" in javascript
     assert "if (reminder.delete_after_two_days)" in javascript
-    assert "Автоудаление через 2 суток" in javascript
-    assert "Автоудаление после выполнения" in javascript
+    assert "Удаление через 2 дня" in javascript
+    assert "Удалить через 2 дня после отметки" in javascript

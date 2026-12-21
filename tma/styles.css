@@ -452,6 +452,12 @@ h3 {
   border-color: color-mix(in srgb, var(--danger), var(--border) 40%);
   background: var(--danger-soft);
   color: var(--danger-strong);
+  font-weight: 400;
+  padding: 10px 12px;
+}
+
+.status.error strong {
+  font-weight: 650;
 }
 
 .status.info {
@@ -530,6 +536,15 @@ h3 {
   line-height: 1.45;
 }
 
+.reminder-text-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -538,7 +553,7 @@ h3 {
 
 .start-at-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(6em, 0.65fr);
+  grid-template-columns: minmax(0, 1fr) minmax(4.5em, 0.6fr);
   gap: 8px;
   align-items: end;
 }
@@ -595,9 +610,22 @@ h3 {
   overflow-wrap: anywhere;
 }
 
-.field > .field-error {
+.field > .field-error,
+.reminder-text-heading .field-error {
   color: var(--danger-strong);
   font-weight: 650;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+#reminder-text[aria-invalid="true"] ~ #reminder-text-hint,
+#interval-days-error:not([hidden]) + #interval-days-hint,
+.field:has(> #month-week-number-error:not([hidden])) + #month-week-hint {
+  display: none;
+}
+
+#completion-repeat-field .field-hint {
+  text-wrap: balance;
 }
 
 .auto-delete-field {
@@ -789,6 +817,11 @@ select {
   background-position: calc(100% - 14px) 50%;
   background-size: 18px 18px;
   background-repeat: no-repeat;
+}
+
+#yearly-date-field select {
+  padding-inline: 10px 32px;
+  background-position: calc(100% - 8px) 50%;
 }
 
 :root[data-theme="dark"] select {
@@ -1043,6 +1076,7 @@ a:focus-visible,
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 580;
+  text-wrap: balance;
 }
 
 .preview-chip {
@@ -1207,6 +1241,10 @@ a:focus-visible,
   color: var(--muted);
   font-size: 13px;
   line-height: 1.4;
+}
+
+.reminder-last-sent {
+  overflow-wrap: anywhere;
 }
 
 .reminder-special-states {
@@ -1462,6 +1500,22 @@ a:focus-visible,
 }
 
 @container (max-width: 322px) {
+  .preview-chip {
+    padding-inline: 6px;
+  }
+
+  .form.is-editing .form-actions > button {
+    padding-inline: 5px;
+  }
+
+  .reminder-content-button {
+    padding-inline: 12px 0;
+  }
+
+  .reminder-next-run .delivery-label {
+    margin-right: 0;
+  }
+
   .brand-mark {
     width: 30px;
     height: 30px;

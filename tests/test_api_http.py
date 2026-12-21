@@ -78,32 +78,32 @@ def expected_reminder_options_response() -> dict[str, object]:
         "schedule_types": [
             {
                 "value": "once",
-                "label": "Одноразовое напоминание",
+                "label": "Один раз",
                 "required_fields": [],
             },
             {
                 "value": "yearly_date",
-                "label": "Каждый год в дату",
+                "label": "Каждый год",
                 "required_fields": [],
             },
             {
                 "value": "every_days",
-                "label": "Каждые N дней",
+                "label": "Интервал в днях",
                 "required_fields": ["interval_days"],
             },
             {
                 "value": "every_week",
-                "label": "Каждые N недель по дню недели",
+                "label": "Интервал в неделях",
                 "required_fields": ["interval_weeks", "day_of_week"],
             },
             {
                 "value": "monthly_weekday",
-                "label": "Каждый месяц в N-й день недели",
+                "label": "Месяц · день недели",
                 "required_fields": ["month_week_number", "day_of_week"],
             },
             {
                 "value": "monthly_day",
-                "label": "Каждый месяц в день месяца",
+                "label": "Месяц · число",
                 "required_fields": ["month_day"],
             },
         ],

@@ -15,7 +15,7 @@ def test_completion_controls_are_available_in_reminder_form() -> None:
     assert 'name="requires_completion"' in html
     assert 'id="completion-repeat-interval"' in html
     assert "Повторять до выполнения" in html
-    assert "Бот будет поднимать напоминание, заменяя предыдущую копию." in html
+    assert "Бот будет повторять напоминание до нажатия «Отметить выполненным»." in html
     assert 'src="./app.js"' in html
 
 
@@ -48,7 +48,8 @@ def test_tma_completion_and_auto_delete_are_compatible() -> None:
         "elements.deleteAfterTwoDays.checked && elements.requiresCompletion"
         not in javascript
     )
-    assert "Автоудаление после выполнения" in javascript
+    assert "Удалить через 2 дня после отметки" in javascript
     assert (
-        "После выполнения сообщение будет удалено примерно через два дня." in javascript
+        "Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки."
+        in javascript
     )

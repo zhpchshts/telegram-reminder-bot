@@ -11,11 +11,11 @@ const INIT_DATA = 'synthetic-browser-test-init-data';
 const OPTIONS = {
   schedule_types: [
     ['once', 'Один раз', []],
-    ['yearly_date', 'Каждый год в дату', []],
-    ['every_days', 'Каждые N дней', ['interval_days']],
-    ['every_week', 'Каждые N недель по дню недели', ['interval_weeks', 'day_of_week']],
-    ['monthly_weekday', 'Каждый месяц в N-й день недели', ['month_week_number', 'day_of_week']],
-    ['monthly_day', 'Каждый месяц в день месяца', ['month_day']],
+    ['yearly_date', 'Каждый год', []],
+    ['every_days', 'Интервал в днях', ['interval_days']],
+    ['every_week', 'Интервал в неделях', ['interval_weeks', 'day_of_week']],
+    ['monthly_weekday', 'Месяц · день недели', ['month_week_number', 'day_of_week']],
+    ['monthly_day', 'Месяц · число', ['month_day']],
   ].map(([value, label, required_fields]) => ({ value, label, required_fields })),
   weekdays: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((value, index) => ({
     value,
@@ -26,8 +26,8 @@ const OPTIONS = {
   completion_repeat_intervals: [[15, '15 минут'], [30, '30 минут'], [60, '1 час'],
     [120, '2 часа'], [240, '4 часа'], [480, '8 часов'], [720, '12 часов'], [1440, '24 часа']]
     .map(([value, label]) => ({ value, label })),
-  completion_reminder_text_max_length: 3900,
-  reminder_text_max_length: 3900,
+  completion_reminder_text_max_length: 500,
+  reminder_text_max_length: 500,
   weather_reminder_text_max_length: 600,
   weather_location_max_length: 100,
   weather_location_max_count: 5,
@@ -39,7 +39,7 @@ function reminder(overrides = {}) {
     delete_after_two_days: false, requires_completion: false, repeat_interval_minutes: null,
     awaiting_completion: false, schedule_type: 'once', start_at: '2035-05-20T12:00:00+05:00',
     next_run_at: '2035-05-20T12:00:00+05:00', timezone_name: DEFAULT_TIMEZONE,
-    is_repeating: false, period: 'одноразовое', interval_days: null, interval_weeks: null,
+    is_repeating: false, period: 'один раз', interval_days: null, interval_weeks: null,
     day_of_week: null, month_week_number: null, month_day: null, revision: 1,
     ...overrides,
   };
@@ -59,7 +59,7 @@ function responseFromPayload(payload, overrides = {}) {
   return reminder({
     ...fields, start_at: startAt, next_run_at: startAt,
     is_repeating: fields.schedule_type !== 'once',
-    period: fields.schedule_type === 'once' ? 'одноразовое' : 'повторяющееся',
+    period: fields.schedule_type === 'once' ? 'один раз' : 'повторяющееся',
     ...overrides,
   });
 }

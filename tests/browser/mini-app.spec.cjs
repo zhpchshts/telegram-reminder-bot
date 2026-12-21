@@ -98,7 +98,7 @@ test('missing initData shows a launch error without making API requests', async 
   await page.goto(`${fixture.url}/tma/`);
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
   await expectIcon(page.locator('#fatal-error-screen'), 'flower');
-  await expect(page.locator('#fatal-error-message')).toContainText('Не удалось подтвердить запуск Mini App');
+  await expect(page.locator('#fatal-error-message')).toContainText('Не удалось подтвердить запуск через Telegram.');
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(await page.evaluate(() => typeof window.Telegram)).toBe('undefined');
   expect(fixture.store.requests).toEqual([]);
@@ -207,10 +207,12 @@ test('weather and completion options are exclusive and preview matches saved pay
   await page.locator('#completion-repeat-interval').selectOption('30');
   await page.locator('#delete-after-two-days').check();
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview')).toContainText('До выполнения · 30 минут');
-  await expect(page.locator('#preview')).toContainText('после выполнения');
+  await expect(page.locator('#preview')).toContainText('Каждые 30 минут до выполнения');
+  await expect(page.locator('#preview')).toContainText('Удалить через 2 дня после отметки');
+  await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
-  await expect(card(page)).toContainText('До выполнения · 30 минут');
+  await expect(card(page)).toContainText('Каждые 30 минут до выполнения');
+  await expect(card(page)).toContainText('Удалить через 2 дня после отметки');
   expect(fixture.store.reminders[0]).toMatchObject({ requires_completion: true, repeat_interval_minutes: 30 });
   await createDraft(page);
   await page.locator('#requires-completion').check();
@@ -219,11 +221,108 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#requires-completion')).not.toBeChecked();
   await page.locator('#reminder-text').fill('Екатеринбург; Пермь');
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview')).toContainText('Погода');
-  await expect(page.locator('#preview')).not.toContainText('До выполнения');
+  await expect(page.locator('#preview')).toContainText('Прогноз погоды');
+  await expect(page.locator('#preview')).toContainText('Бот проверит названия при подготовке прогноза.');
+  await expect(page.locator('#preview')).not.toContainText('до выполнения');
   await page.locator('#save-button').click();
-  await expect(card(page, 2)).toContainText('Погода');
+  await expect(card(page, 2)).toContainText('Прогноз погоды');
   expect(fixture.store.reminders[1]).toMatchObject({ reminder_kind: 'weather', requires_completion: false, repeat_interval_minutes: null });
+});
+
+test('schedule hints explain the first matching date and only warn about applicable gaps', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  const schedule = page.locator('#schedule-type');
+  const hint = page.locator('#schedule-hint');
+  await expect(page.locator('#start-at-label')).toHaveText('Когда напомнить');
+  await schedule.selectOption('every_week');
+  await expect(page.locator('#start-at-label')).toHaveText('Дата начала и время напоминания');
+  await expect(hint).toContainText('в первый подходящий день');
+  await schedule.selectOption('monthly_day');
+  await page.locator('#month-day').selectOption('31');
+  await expect(hint).toContainText('Месяцы без 31-го пропускаются');
+  await expect(hint).toContainText('выбери «Последний день»');
+  await expect(page.locator('#month-day option[value="0"]')).toHaveText('Последний день');
+  await page.locator('#month-day').selectOption('0');
+  await expect(hint).not.toContainText('пропускаются');
+  await schedule.selectOption('monthly_weekday');
+  await page.locator('#month-week-number').selectOption('5');
+  await expect(hint).toContainText('меньше 5 раз');
+  await schedule.selectOption('yearly_date');
+  await page.locator('#start-date').fill('2036-02-29');
+  await expect(hint).toHaveText('29 февраля бывает только в високосные годы.');
+  await schedule.selectOption('once');
+  await expect(hint).toBeHidden();
+});
+
+test('private chat without a title uses a Russian label and skips group warnings', async ({ page, fixture }) => {
+  fixture.store.reset({ reminders: [reminder({ schedule_type: 'every_days', is_repeating: true, interval_days: 1 })] });
+  await page.route('**/api/tma/bootstrap', async (route) => {
+    const response = await route.fetch();
+    const bootstrap = await response.json();
+    bootstrap.context.chat = { id: 123456, type: 'private' };
+    bootstrap.context.chat_type = 'private';
+    bootstrap.context.chat_id = 123456;
+    bootstrap.active_reminders[0].chat_id = 123456;
+    await route.fulfill({ response, json: bootstrap });
+  });
+  await openApp(page, fixture);
+  await expect(page.locator('#chat-title')).toHaveText('Личный чат');
+  await openDelete(page);
+  await expect(page.getByRole('dialog')).toContainText('Все повторы прекратятся.');
+  await expect(page.getByRole('dialog')).not.toContainText('у всех в чате');
+  await page.keyboard.press('Escape');
+  await content(page).click();
+  await page.locator('[aria-describedby="completion-tooltip"]').focus();
+  await expect(page.locator('#completion-tooltip')).toBeVisible();
+  await expect(page.locator('#completion-group-hint')).toBeHidden();
+});
+
+test('text counter counts emoji once and rejects overlong drafts without cutting them', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  const field = page.locator('#reminder-text');
+  const counter = page.locator('#reminder-text-counter');
+  const error = page.locator('#reminder-text-error');
+  await createDraft(page, 'я'.repeat(399));
+  await expect(counter).toBeHidden();
+  await field.fill('я'.repeat(399) + '🌷');
+  await expect(counter).toBeVisible();
+  await expect(counter).toHaveText('400 / 500');
+  const text = 'я'.repeat(499) + '🌷';
+  await field.fill(text + '!');
+  await page.locator('#preview-button').click();
+  await expect(error).toContainText('500 символов');
+  await expect(counter).toHaveText('501 / 500');
+  await expect(field).toHaveValue(text + '!');
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+  await page.locator('#requires-completion').check();
+  await page.locator('#save-button').click();
+  await expect(error).toContainText('500 символов');
+  expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
+  await field.fill(text);
+  await expect(error).toBeHidden();
+  await expect(counter).toHaveText('500 / 500');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('.preview-title')).toHaveText(text);
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body.reminder_text).toBe(text);
+  await page.locator('#save-button').click();
+  await expect(card(page)).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body.reminder_text).toBe(text);
+  await createDraft(page);
+  await expect(counter).toBeHidden();
+});
+
+test('weather keeps its own limit when a long draft changes kind', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  const locations = ['А', 'Б', 'В', 'Г', 'Д'].map((letter) => letter.repeat(100)).join('; ');
+  await createDraft(page, locations);
+  await expect(page.locator('#reminder-text-counter')).toBeVisible();
+  await page.locator('#reminder-kind').selectOption('weather');
+  await expect(page.locator('#reminder-text-counter')).toBeHidden();
+  await expect(page.locator('#reminder-text-hint')).toContainText('до 600');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('.preview-title')).toHaveText(locations);
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body.reminder_text).toBe(locations);
 });
 
 test('weather limits stop invalid requests and preserve locations', async ({ page, fixture }) => {
@@ -233,13 +332,46 @@ test('weather limits stop invalid requests and preserve locations', async ({ pag
   const locations = 'Москва; Пермь; Омск; Томск; Уфа; Казань';
   await page.locator('#reminder-text').fill(locations);
   await page.locator('#preview-button').click();
-  await expect(page.locator('#reminder-text-error')).toContainText('не больше 5');
+  await expectInlineError(page, 'reminder-text', 'Оставь до 5 населённых пунктов.');
   await expect(page.locator('#reminder-text')).toHaveValue(locations);
   await expect(page.locator('#form-status')).toBeHidden();
   await page.locator('#reminder-text').fill('Пермь');
   await expect(page.locator('#reminder-text-error')).toBeHidden();
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
 });
+
+test('two weather errors share one field without a duplicate form summary', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#reminder-kind').selectOption('weather');
+  const field = page.locator('#reminder-text');
+  const longName = 'А'.repeat(101);
+  const cities = 'Пермь; Омск; Томск; Уфа; Казань';
+  await field.fill(longName + '; ' + cities);
+  await page.locator('#preview-button').click();
+  await expect(field).toBeFocused();
+  await expectInlineError(page, 'reminder-text', /Оставь до 5 населённых пунктов\./);
+  await expect(page.locator('#reminder-text-error')).toContainText(/Сократи «.+» до 100 символов\./);
+  await expect(page.locator('#form-status')).toBeHidden();
+  await field.fill('Москва; ' + cities);
+  await expectInlineError(page, 'reminder-text', 'Оставь до 5 населённых пунктов.');
+  await expect(page.locator('#form-status')).toBeHidden();
+  await field.fill(cities);
+  await expect(page.locator('#reminder-text-error')).toBeHidden();
+  await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+});
+
+async function expectInlineError(page, fieldId, message, errorId = fieldId + '-error') {
+  const field = page.locator('#' + fieldId);
+  const error = page.locator('#' + errorId);
+  await expect(error).toBeVisible();
+  await expect(error).toHaveText(message);
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(field).toHaveAttribute('aria-describedby', new RegExp(`(?:^| )${errorId}(?: |$)`));
+  const control = await field.boundingBox();
+  expect((await error.boundingBox()).y).toBeGreaterThanOrEqual(control.y + control.height);
+}
 
 test('correcting each field updates only the remaining validation errors without moving focus', async ({ page, fixture }) => {
   await openApp(page, fixture);
@@ -251,30 +383,52 @@ test('correcting each field updates only the remaining validation errors without
   await expect(textField).toBeFocused();
   await expect(textField).toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#reminder-text-error')).toBeVisible();
+  await expect(summary).toHaveText('Проверь выделенные поля.');
   await textField.fill('Планёрка');
   await expect(textField).toBeFocused();
   await expect(textField).not.toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#reminder-text-error')).toBeHidden();
-  await expect(summary).not.toContainText('Укажи текст');
-  await expect(summary).toContainText('интервал в неделях');
-  await expect(page.locator('#interval-weeks')).toHaveAttribute('aria-invalid', 'true');
+  await expect(summary).toHaveText('Проверь выделенные поля.');
+  await expectInlineError(page, 'interval-weeks', 'Введи целое число от 1.');
+  await expectInlineError(page, 'day-of-week', 'Выбери день недели.');
   await page.locator('#interval-weeks').fill('2');
+  await expect(page.locator('#interval-weeks')).toBeFocused();
   await expect(page.locator('#interval-weeks')).not.toHaveAttribute('aria-invalid', 'true');
-  await expect(page.locator('#day-of-week')).toHaveAttribute('aria-invalid', 'true');
-  await expect(summary).not.toContainText('интервал в неделях');
-  await expect(summary).toContainText('выбери день недели');
+  await expect(page.locator('#interval-weeks-error')).toBeHidden();
+  await expectInlineError(page, 'day-of-week', 'Выбери день недели.');
+  await expect(summary).toBeHidden();
   await page.locator('#schedule-type').selectOption('once');
   await expect(summary).toBeHidden();
   await expect(page.locator('#day-of-week')).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#day-of-week-error')).toBeHidden();
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+});
+
+test('monthly schedule puts separate errors under the week number and weekday', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#schedule-type').selectOption('monthly_weekday');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#month-week-number')).toBeFocused();
+  await expect(page.locator('#form-status')).toHaveText('Проверь выделенные поля.');
+  await expectInlineError(page, 'month-week-number', 'Выбери номер.');
+  await expectInlineError(page, 'month-day-of-week', 'Выбери день недели.');
+  await page.locator('#month-week-number').selectOption('2');
+  await expect(page.locator('#month-week-number-error')).toBeHidden();
+  await expect(page.locator('#form-status')).toBeHidden();
+  await expectInlineError(page, 'month-day-of-week', 'Выбери день недели.');
+  await page.locator('#month-day-of-week').selectOption('FRI');
+  await expect(page.locator('#month-day-of-week-error')).toBeHidden();
+  await expect(page.locator('#reminder-form [aria-invalid="true"]')).toHaveCount(0);
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
 });
 
 for (const [mode, field, message] of [
-  ['create', 'start-time', 'Укажи время первого срабатывания.'],
-  ['create', 'start-date', 'Укажи дату первого срабатывания.'],
-  ['yearly edit', 'start-time', 'Укажи время уведомления.'],
-  ['yearly edit', 'yearly-month', 'Укажи месяц ежегодного уведомления.'],
-  ['yearly edit', 'yearly-day', 'Укажи день ежегодного уведомления.'],
+  ['create', 'start-time', 'Укажи время напоминания.'],
+  ['create', 'start-date', 'Выбери дату напоминания.'],
+  ['yearly edit', 'start-time', 'Укажи время напоминания.'],
+  ['yearly edit', 'yearly-month', 'Укажи месяц ежегодного напоминания.'],
+  ['yearly edit', 'yearly-day', 'Укажи день ежегодного напоминания.'],
 ]) {
   test(`${mode} preview focuses and marks only the missing ${field}`, async ({ page, fixture }) => {
     const yearly = mode === 'yearly edit';
@@ -288,7 +442,8 @@ for (const [mode, field, message] of [
     const original = await missing.inputValue();
     await setValue('');
     await page.locator('#preview-button').click();
-    const error = page.locator('#start-at-field #start-at-error');
+    const dateGroup = field.startsWith('yearly-') ? 'yearly-date' : 'start-at';
+    const error = page.locator(`#${dateGroup}-field #${dateGroup}-error`);
     const invalid = page.locator('#reminder-form [aria-invalid="true"]');
     await expect(missing).toBeFocused();
     await expect(missing).toHaveAttribute('aria-invalid', 'true');
@@ -296,7 +451,7 @@ for (const [mode, field, message] of [
     await expect(error).toBeVisible();
     await expect(error).toHaveText(message);
     await expect(missing).toHaveAccessibleDescription(new RegExp(message));
-    await expect(page.locator('[aria-describedby~="start-at-error"]')).toHaveCount(1);
+    await expect(page.locator(`[aria-describedby~="${dateGroup}-error"]`)).toHaveCount(1);
     await expect(page.locator('#form-status')).toBeHidden();
     expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
 
@@ -321,7 +476,7 @@ test('saving an incomplete date and time moves the error to the remaining empty 
 
   await date.fill('2035-05-20');
   await expect(date).not.toHaveAttribute('aria-invalid', 'true');
-  await expect(error).toHaveText('Укажи время первого срабатывания.');
+  await expect(error).toHaveText('Укажи время напоминания.');
   await page.locator('#save-button').click();
   await expect(time).toBeFocused();
   await expect(error).toBeVisible();
@@ -462,7 +617,7 @@ test('lost create response retries the same idempotency key without a duplicate'
     await route.abort('connectionreset');
   }, { times: 1 });
   await page.locator('#save-button').click();
-  await expect(page.locator('#form-status')).toContainText('повтор не создаст дубликат');
+  await expect(page.locator('#form-status')).toContainText('Снова нажми «Создать» без правок — дубликата не будет.');
   await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
   expect(fixture.store.reminders).toHaveLength(1);
   await page.locator('#save-button').click();
@@ -484,7 +639,7 @@ for (const [name, rawBody, contentType] of [
     await createDraft(page);
     fixture.store.queueFault('POST', '/api/tma/reminders', { rawBody, contentType });
     await page.locator('#save-button').click();
-    await expect(page.locator('#form-status')).toContainText('некорректный ответ');
+    await expect(page.locator('#form-status')).toContainText('Не удалось получить данные.');
     await expect(page.locator('#form-screen')).toBeVisible();
     await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
     await expect(page.locator('#save-button')).toBeFocused();
@@ -510,7 +665,7 @@ for (const action of ['save', 'preview']) {
     await other.locator('#save-button').click();
     await expect(content(other)).toContainText('Изменено в другом окне');
     await page.locator(action === 'save' ? '#save-button' : '#preview-button').click();
-    await expect(page.locator('#form-status')).toContainText('Черновик сохранён, версия обновлена');
+    await expect(page.locator('#form-status')).toContainText('Напоминание уже изменили. Твои правки пока в форме. При сохранении они заменят последние изменения.');
     await expect(page.locator('#reminder-text')).toHaveValue('Мой несохранённый черновик');
     await expect(page.locator('#preview')).toBeHidden();
     expect(fixture.store.reminders[0]).toMatchObject({ reminder_text: 'Изменено в другом окне', revision: 2 });
@@ -569,6 +724,7 @@ test('only the card and delete dialog shorten the text to 150 and 80 characters 
   await page.keyboard.press('Escape');
   await content(page).click();
   await expect(page.locator('#reminder-text')).toHaveValue(fullText);
+  await expect(page.locator('#reminder-text-counter')).toHaveText('500 / 500');
   await page.locator('#preview-button').click();
   await expect(page.locator('.preview-title')).toHaveText(fullText);
   await page.locator('#save-button').click();
@@ -647,7 +803,7 @@ test('bootstrap service failure can be retried without leaving loading controls 
   await page.goto(appUrl(fixture));
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
   await expect(page.locator('#retry-bootstrap-button')).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Скопировать /app' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Скопировать команду /app' })).toBeHidden();
   await page.locator('#retry-bootstrap-button').click();
   await expect(page.locator('#list-screen')).toBeVisible();
   await expect(page.locator('#create-reminder-button')).toBeEnabled();
@@ -665,9 +821,10 @@ test('expired bootstrap session explains reopening Telegram', async ({ page, fix
   fixture.store.queueFault('GET', '/api/tma/bootstrap', { status: 401, body: { detail: 'init_data is expired.' } });
   await page.goto(appUrl(fixture));
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
-  await expect(page.locator('#fatal-error-message')).toContainText('Открой Незабудку заново');
-  await expect(page.getByRole('button', { name: 'Повторить' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Скопировать /app' })).toBeHidden();
+  await expect(page.locator('#fatal-error-message')).toContainText('Время сеанса истекло.');
+  await expect(page.locator('#fatal-error-message')).toContainText('нажми «Открыть Незабудку» в ответе бота');
+  await expect(page.getByRole('button', { name: 'Попробовать снова' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Скопировать команду /app' })).toBeHidden();
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
 });
@@ -691,13 +848,13 @@ test('expired launch link copies the command and explains the next steps', async
   const screen = page.locator('#expired-link-screen');
   await expectIcon(screen, 'flower');
   await expect(screen.getByRole('heading', { name: 'Срок действия ссылки истёк', exact: true })).toBeVisible();
-  const copy = screen.getByRole('button', { name: 'Скопировать /app', exact: true });
+  const copy = screen.getByRole('button', { name: 'Скопировать команду /app', exact: true });
   await expect(copy).toBeVisible();
   const hint = screen.getByText('Вернись в нужный чат, вставь команду и отправь. В ответе бота нажми «Открыть Незабудку».', { exact: true });
   await expect(hint).toBeVisible();
   const buttonBounds = await copy.boundingBox();
   expect((await hint.boundingBox()).y).toBeGreaterThanOrEqual(buttonBounds.y + buttonBounds.height);
-  await expect(screen.getByRole('button', { name: 'Повторить' })).toBeHidden();
+  await expect(screen.getByRole('button', { name: 'Попробовать снова' })).toBeHidden();
   await expect(screen.locator('#app-command-manual')).toBeHidden();
 
   const details = screen.locator('details').filter({ hasText: 'Почему ссылка истекла и что будет дальше' });
@@ -734,7 +891,7 @@ for (const clipboardState of ['unavailable', 'denied']) {
     }, clipboardState);
     await openExpiredLaunch(page, fixture);
     const screen = page.locator('#expired-link-screen');
-    await screen.getByRole('button', { name: 'Скопировать /app' }).click();
+    await screen.getByRole('button', { name: 'Скопировать команду /app' }).click();
     const manual = screen.locator('#app-command-manual');
     await expect(manual).toBeVisible();
     await expect(manual).toHaveValue('/app');
@@ -753,8 +910,8 @@ test('bootstrap 403 explains the required chat without exposing backend details'
   await expect(page.locator('#fatal-error-screen')).toBeVisible();
   const message = page.locator('#fatal-error-message');
   await expect(message).toContainText('другого чата');
-  await expect(message).toContainText('Открой Незабудку заново');
-  await expect(message).toContainText('в нужном Telegram-чате');
+  await expect(message).toContainText('нажми «Открыть Незабудку» в ответе бота');
+  await expect(message).toContainText('Отправь /app в нужном чате Telegram');
   expect(await page.locator('body').innerText()).not.toContain(backendDetail);
   await expect(page.locator('#list-screen')).toBeHidden();
   expect(await page.evaluate(() => typeof window.Telegram)).toBe('undefined');
@@ -775,8 +932,8 @@ test('create 403 preserves the draft and explains the required chat without an a
   await page.locator('#save-button').click();
   const message = page.locator('#form-status');
   await expect(message).toContainText('другого чата');
-  await expect(message).toContainText('Открой Незабудку заново');
-  await expect(message).toContainText('в нужном Telegram-чате');
+  await expect(message).toContainText('нажми «Открыть Незабудку» в ответе бота');
+  await expect(message).toContainText('Отправь /app в нужном чате Telegram');
   expect(await page.locator('body').innerText()).not.toContain(backendDetail);
   await expect(page.locator('#save-button')).toBeEnabled();
   // Advance any scheduled retry without a real-time sleep or another user action.
@@ -797,7 +954,7 @@ test('matching device timezone is informational and manual settings remain avail
   await openApp(page, fixture);
   await page.locator('#settings-button').click();
   const apply = page.locator('#use-device-timezone-button');
-  await expect(apply).toHaveText('Совпадает с поясом чата');
+  await expect(apply).toHaveText('Часовые пояса совпадают');
   await expect(apply).toBeDisabled();
   await page.locator('#settings-back-button').press('Tab');
   await expect(page.locator('#chat-timezone-name')).toBeFocused();
@@ -806,7 +963,7 @@ test('matching device timezone is informational and manual settings remain avail
   await page.locator('#chat-timezone-name').fill('Europe/Moscow');
   await page.locator('#timezone-save-button').click();
   await expect(page.locator('#timezone-summary-text')).toContainText('Europe/Moscow');
-  await expect(apply).toHaveText('Применить к чату');
+  await expect(apply).toHaveText('Использовать для чата');
   await expect(apply).toBeEnabled();
 });
 
@@ -816,7 +973,7 @@ test('applying the device timezone locks controls and leaves the saved match ina
   await page.locator('#settings-button').click();
   const apply = page.locator('#use-device-timezone-button');
   await expect(page.locator('#device-timezone-name')).toHaveText('Asia/Yekaterinburg');
-  await expect(apply).toHaveText('Применить к чату');
+  await expect(apply).toHaveText('Использовать для чата');
   await withHeldResponse(page, '/api/tma/timezone', async (reached) => {
     await apply.click();
     await reached;
@@ -825,14 +982,14 @@ test('applying the device timezone locks controls and leaves the saved match ina
     await expect(page.locator('#timezone-save-button')).toBeDisabled();
     await expect(page.locator('#timezone-summary-text')).toContainText('Europe/Moscow');
   });
-  await expect(page.locator('#settings-status')).toContainText('применена');
+  await expect(page.locator('#settings-status')).toContainText('Для чата выбран часовой пояс устройства (Asia/Yekaterinburg). Изменение касается только новых напоминаний.');
   await expect(page.locator('#timezone-summary-text')).toContainText('Asia/Yekaterinburg');
   await expect(apply).toBeDisabled();
   await expect(page.locator('#settings-screen-title')).toBeFocused();
   await page.locator('#settings-back-button').click();
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат');
   await page.locator('#settings-button').click();
-  await expect(apply).toHaveText('Совпадает с поясом чата');
+  await expect(apply).toHaveText('Часовые пояса совпадают');
   await expect(apply).toBeDisabled();
   await expect(page.locator('#chat-timezone-name')).toHaveValue('Asia/Yekaterinburg');
   expect(requests(fixture, 'PUT', '/api/tma/timezone').map((request) => request.body))
@@ -852,7 +1009,7 @@ test('timezone field locks while pending and error leaves its draft available', 
     await expect(page.locator('#timezone-save-button')).toHaveText('Сохраняем…');
   });
   await expect(page.locator('#settings-status')).toContainText('временно недоступен');
-  await expect(page.locator('#timezone-save-button')).toHaveText('Сохранить таймзону');
+  await expect(page.locator('#timezone-save-button')).toHaveText('Сохранить часовой пояс');
   await expect(page.locator('#chat-timezone-name')).toBeEnabled();
   await expect(page.locator('#chat-timezone-name')).toHaveValue('Europe/Moscow');
   expect(fixture.store.timezone).toBe('Asia/Yekaterinburg');
@@ -866,15 +1023,17 @@ test('invalid timezone preserves previous setting and existing reminder timezone
   await page.locator('#settings-button').click();
   await page.locator('#chat-timezone-name').fill('Invalid/Timezone');
   await page.locator('#timezone-save-button').click();
-  await expect(page.locator('#settings-status')).toContainText('Такой таймзоны нет');
+  await expectInlineError(page, 'chat-timezone-name', 'Не удалось распознать часовой пояс.');
+  await expect(page.locator('#settings-status')).toBeHidden();
+  await expect(page.locator('#chat-timezone-name')).toBeFocused();
   await expect(page.locator('#chat-timezone-name')).toHaveValue('Invalid/Timezone');
-  await expect(page.locator('#chat-timezone-name')).toHaveAttribute('aria-invalid', 'true');
   expect(fixture.store.timezone).toBe('Asia/Yekaterinburg');
   await page.locator('#chat-timezone-name').fill('Europe/Moscow');
+  await expect(page.locator('#chat-timezone-name-error')).toBeHidden();
   await expect(page.locator('#settings-status')).toBeHidden();
   await expect(page.locator('#chat-timezone-name')).not.toHaveAttribute('aria-invalid', 'true');
   await page.locator('#timezone-save-button').click();
-  await expect(page.locator('#settings-status')).toContainText('обновлена');
+  await expect(page.locator('#settings-status')).toContainText('Часовой пояс чата обновлён (Europe/Moscow). Изменение касается только новых напоминаний.');
   await page.locator('#settings-back-button').click();
   await expect(content(page)).toContainText('Asia/Yekaterinburg');
   await content(page).click();
@@ -911,6 +1070,7 @@ test('native date and time share a row only when the available field width allow
 });
 
 test('large text stacks the pickers and keeps action labels intact', async ({ page, fixture }) => {
+  fixture.store.reset({ reminders: [reminder({ schedule_type: 'yearly_date', is_repeating: true })] });
   await openApp(page, fixture);
   await page.locator('#create-reminder-button').click();
   await page.locator('html').evaluate((root) => { root.style.fontSize = '20px'; });
@@ -928,6 +1088,26 @@ test('large text stacks the pickers and keeps action labels intact', async ({ pa
     expect(lines).toEqual([1, 1]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.locator('#schedule-type').selectOption('monthly_day');
+  async function expectOptionsToFit(id) {
+    const clipped = await page.locator(id).evaluate((select) => {
+      const style = getComputedStyle(select);
+      const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const context = document.createElement('canvas').getContext('2d');
+      context.font = style.font;
+      return [...select.options].map(option => option.label)
+        .filter(label => context.measureText(label).width > available);
+    });
+    expect(clipped, id).toEqual([]);
+  }
+  await expectOptionsToFit('#schedule-type');
+  await expectOptionsToFit('#month-day');
+  await page.locator('#form-back-button').click();
+  await content(page).click();
+  await expectOptionsToFit('#yearly-month');
+  await expectOptionsToFit('#yearly-day');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
 test('native date and time indicators open their own pickers in the shared row', async ({ page, fixture }) => {
@@ -1011,6 +1191,30 @@ test('back arrow is centered on the settings and reminder screens', async ({ pag
     expect(Math.abs(offset.y)).toBeLessThanOrEqual(0.5);
     await back.click();
     await expect(page.locator('#list-screen')).toBeVisible();
+  }
+});
+
+test('320px cards fit both dates on one line each and keep both years', async ({ page, fixture }) => {
+  await page.clock.setFixedTime(new Date('2026-12-21T08:00:00Z'));
+  await page.setViewportSize({ width: 320, height: 568 });
+  fixture.store.reset({ reminders: [reminder({
+    next_run_at: '2027-09-15T10:00:00+05:00', last_sent_at: '2026-09-12T07:00:00Z',
+  })] });
+  await openApp(page, fixture);
+  const next = content(page).locator('.reminder-next-run');
+  const last = content(page).locator('.reminder-last-sent');
+  await expect(next).toHaveText(/Напомню в\s+10:00\s+·\s+15 сент\. 2027 г\./);
+  await expect(last).toHaveText('Отправлено: 12 сент. 2026 г., 12:00');
+  for (const row of [next, last]) {
+    const fits = await row.evaluate(el => {
+      // The label, time and date use different font sizes but must share a line.
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const boxes = [...range.getClientRects()].filter(rect => rect.width && rect.height);
+      return el.scrollWidth <= el.clientWidth && boxes.length > 0
+        && Math.max(...boxes.map(box => box.top)) < Math.min(...boxes.map(box => box.bottom));
+    });
+    expect(fits).toBe(true);
   }
 });
 
@@ -1155,6 +1359,17 @@ test('320px screen keeps long text, actions and modal within viewport', async ({
   await content(page).click();
   expect(await noOverflow()).toBe(true);
   await expect(page.locator('#save-button')).toBeVisible();
+  const splitWords = await page.locator('.form-actions button:visible').evaluateAll((buttons) =>
+    buttons.flatMap((button) => {
+      const text = button.firstChild;
+      const range = document.createRange();
+      return [...text.textContent.matchAll(/\S+/g)].filter((match) => {
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        return range.getClientRects().length > 1;
+      }).map(([word]) => word);
+    }));
+  expect(splitWords).toEqual([]);
 });
 
 for (const [schedule, controls, expected] of [
@@ -1248,8 +1463,9 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   await openApp(page, fixture);
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат · UTC');
   const first = content(page).locator('.reminder-next-run');
-  await expect(first).toHaveText(/Следующее\s+07:00\s+·\s+20 мая 2035/);
+  await expect(first).toHaveText(/Напомню в\s+07:00\s+·\s+20 мая 2035/);
   await expect(first).not.toContainText('UTC');
+  await expect(content(page, 2)).toContainText('Каждый час до выполнения');
   await expect(content(page, 3).locator('.reminder-next-run')).toHaveText(/10:00.*Europe\/Moscow/);
   await expectSixLines(content(page, 4).locator('.reminder-title'));
   await expect(content(page, 4).locator('.reminder-next-run')).toBeInViewport({ ratio: 1 });
@@ -1264,8 +1480,25 @@ test('cards without a scheduled delivery never show the original start as the ne
   ] });
   await openApp(page, fixture);
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат');
-  await expect(content(page, 1).locator('.reminder-next-run')).toHaveText('Не запланировано');
+  await expect(content(page, 1).locator('.reminder-next-run')).toHaveText('Следующее напоминание не запланировано');
   await expect(content(page, 2).locator('.reminder-next-run')).toHaveText('Ожидает выполнения');
+  await content(page, 2).click();
+  await expect(page.locator('#completion-edit-hint')).toBeVisible();
+  await page.locator('#form-back-button').click();
+  await content(page, 1).click();
+  await expect(page.locator('#completion-edit-hint')).toBeHidden();
+});
+
+test('saving without successful rescheduling explains the delivery risk', async ({ page, fixture }) => {
+  fixture.store.reset({ reminders: [reminder()] });
+  await openApp(page, fixture);
+  await content(page).click();
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', {
+    status: 503, body: { detail: 'Reminder was updated, but rescheduling failed.' },
+  });
+  await page.locator('#save-button').click();
+  await expect(page.locator('#form-status')).toHaveText('Расписание не обновилось. Правки сохранены, но напоминание может не прийти. Обнови список и проверь время.');
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')).toHaveLength(1);
 });
 
 test('short preview and both actions fit the 390px screen without scrolling', async ({ page, fixture }) => {
@@ -1284,12 +1517,15 @@ test('short preview and both actions fit the 390px screen without scrolling', as
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
 });
 
+const tallPreviewText = 'Документы\n'.repeat(45).trim();
+
 test('the delivery stays visible even when preview text is taller than the window', async ({ page, fixture }) => {
   await page.setViewportSize({ width: 360, height: 610 });
   await openApp(page, fixture);
-  await createDraft(page, 'Проверить документы перед поездкой. '.repeat(45));
+  await createDraft(page, tallPreviewText);
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview .preview-next')).toBeInViewport({ ratio: 1 });
+  expect((await page.locator('.preview-title').boundingBox()).height).toBeGreaterThan(610);
   await expect(page.locator('#preview-button')).toBeFocused();
   await expect(page.locator('#preview-button')).toBeInViewport({ ratio: 1 });
   await expect(page.locator('#save-button')).toBeInViewport({ ratio: 1 });
@@ -1298,15 +1534,15 @@ test('the delivery stays visible even when preview text is taller than the windo
 
 test('long edit preview keeps delivery and both action rows inside the safe area', async ({ page, fixture }) => {
   await page.setViewportSize({ width: 360, height: 610 });
-  const text = 'Проверить документы перед поездкой. '.repeat(45).trim();
-  fixture.store.reset({ reminders: [reminder({ reminder_text: text })] });
+  fixture.store.reset({ reminders: [reminder({ reminder_text: tallPreviewText })] });
   await openApp(page, fixture);
   await page.locator('html').evaluate((root) => {
     root.style.setProperty('--tg-content-safe-area-inset-bottom', '32px');
   });
   await content(page).click();
   await page.locator('#preview-button').click();
-  await expect(page.locator('.preview-title')).toHaveText(text);
+  await expect(page.locator('.preview-title')).toHaveText(tallPreviewText);
+  expect((await page.locator('.preview-title').boundingBox()).height).toBeGreaterThan(610);
   await expect(page.locator('.preview-next')).toBeInViewport({ ratio: 1 });
   for (const id of ['#preview-button', '#save-button', '#cancel-edit-button']) {
     const button = page.locator(id);
@@ -1344,20 +1580,20 @@ test.describe('reminder timezone is independent of browser and chat timezone', (
       reminder({ id: 5, timezone_name: 'UTC' }),
     ] });
     await openApp(page, fixture);
-    await expect(content(page, 1)).toHaveAccessibleDescription('Последняя отправка: сегодня в 00:02 · Europe/Berlin');
-    await expect(content(page, 2)).toHaveAccessibleDescription('Последняя отправка: вчера в 23:55 · Europe/Berlin');
-    await expect(content(page, 3)).toHaveAccessibleDescription(/Последняя отправка: 28 мар\. 2026 г\., 23:55 · Europe\/Berlin/);
+    await expect(content(page, 1)).toHaveAccessibleDescription('Отправлено: сегодня в 00:02 · Europe/Berlin');
+    await expect(content(page, 2)).toHaveAccessibleDescription('Отправлено: вчера в 23:55 · Europe/Berlin');
+    await expect(content(page, 3)).toHaveAccessibleDescription(/Отправлено: 28 мар\. 2026 г\., 23:55 · Europe\/Berlin/);
     for (const id of [4, 5]) {
-      await expect(content(page, id)).not.toContainText('Последняя отправка');
+      await expect(content(page, id)).not.toContainText('Отправлено');
     }
     fixture.store.reminders.find((item) => item.id === 4).last_sent_at = '2026-03-29T21:30:00Z';
     await page.locator('#reload-button').click();
-    await expect(content(page, 4).locator('.reminder-next-run + time')).toHaveText('Последняя отправка: сегодня в 21:30');
+    await expect(content(page, 4).locator('.reminder-next-run + time')).toHaveText('Отправлено: сегодня в 21:30');
     await expect(content(page, 4).locator('time + .reminder-period')).toBeVisible();
     await content(page, 4).click();
     await page.locator('#reminder-text').fill('Уточнить текст');
     await page.locator('#save-button').click();
-    await expect(content(page, 4)).toHaveAccessibleDescription('Последняя отправка: сегодня в 21:30');
+    await expect(content(page, 4)).toHaveAccessibleDescription('Отправлено: сегодня в 21:30');
   });
 
   for (const [timezone, offset] of [
@@ -1400,7 +1636,7 @@ test('new reminder preview explains a skipped local time and shows the actual fi
   }) });
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview')).toContainText(notice);
-  await expect(page.locator('#preview .preview-next').filter({ hasText: 'Первое срабатывание' })).toContainText('03:00');
+  await expect(page.locator('#preview .preview-next').filter({ hasText: 'Первое напоминание' })).toContainText('03:00');
   const noticeBox = await page.locator('#preview').getByText(notice, { exact: true }).boundingBox();
   const delivery = await page.locator('#preview .preview-next').boundingBox();
   expect(noticeBox.y).toBeGreaterThanOrEqual(delivery.y + delivery.height);
@@ -1514,7 +1750,7 @@ test('switch help supports hover, keyboard dismissal and updated descriptions', 
   await page.locator('#requires-completion').check();
   await button.focus();
   await expect(explanation).toBeVisible();
-  await expect(button).toHaveAccessibleDescription('После выполнения сообщение будет удалено примерно через два дня.');
+  await expect(button).toHaveAccessibleDescription('Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки.');
   await page.keyboard.press('Escape');
   await expect(explanation).toBeHidden();
   await expect(button).toBeFocused();
@@ -1532,7 +1768,7 @@ test('auto-delete switch belongs to the form and is available for text and weath
   const help = page.locator('[aria-describedby="auto-delete-tooltip"]');
   await help.focus();
   await expect(page.locator('#auto-delete-tooltip')).toBeVisible();
-  await expect(help).toHaveAccessibleDescription('Сообщение будет удалено примерно через два дня.');
+  await expect(help).toHaveAccessibleDescription('Бот удалит сообщение из чата примерно через 2 дня после отправки. Расписание сохранится.');
   for (const kind of ['text', 'weather']) {
     await page.locator('#reminder-kind').selectOption(kind);
     await expect(toggle).toBeEnabled();
@@ -1653,16 +1889,30 @@ for (const action of ['save', 'preview']) {
     const pathname = action === 'save' ? '/api/tma/reminders' : '/api/tma/reminder-preview';
     fixture.store.queueFault('POST', pathname, { status: 500 });
     await page.locator(action === 'save' ? '#save-button' : '#preview-button').click();
-    await expect(page.locator('#form-status')).toContainText('ошибки сервера');
+    await expect(page.locator('#form-status')).toContainText('Ошибка сервера.');
     await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
     await expect(page.locator('#reminder-text')).toBeEnabled();
     await expect(page.locator('#save-button')).toBeEnabled();
     await expect(page.locator(action === 'save' ? '#save-button' : '#preview-button')).toBeFocused();
     await page.locator('#reminder-text').fill('Другое напоминание');
-    await expect(page.locator('#form-status')).toContainText('ошибки сервера');
+    await expect(page.locator('#form-status')).toContainText('Ошибка сервера.');
     expect(fixture.store.reminders).toHaveLength(0);
   });
 }
+
+test('uncertain save highlights the failure and keeps recovery instructions in regular type', async ({ page, fixture }) => {
+  fixture.store.reset({ reminders: [reminder()] });
+  await openApp(page, fixture);
+  await content(page).click();
+  await page.locator('#reminder-text').fill('Забрать заказ');
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', { status: 503 });
+  await page.locator('#save-button').click();
+  const status = page.locator('#form-status');
+  await expect(status).toHaveText('Сервис временно недоступен. Изменения могли сохраниться. Скопируй текст и обнови список перед повтором.');
+  await expect(status.locator('strong')).toHaveText('Сервис временно недоступен.');
+  await expect(status).toHaveCSS('font-weight', '400');
+  await expect(page.locator('#reminder-text')).toHaveValue('Забрать заказ');
+});
 
 test('422 validation error names the field without discarding the draft', async ({ page, fixture }) => {
   await openApp(page, fixture);
@@ -1670,14 +1920,52 @@ test('422 validation error names the field without discarding the draft', async 
   fixture.store.queueFault('POST', '/api/tma/reminders', { status: 422,
     body: { detail: [{ loc: ['body', 'start_at'], msg: 'Input should be a valid datetime' }] } });
   await page.locator('#save-button').click();
-  await expect(page.locator('#form-status')).toContainText('Время срабатывания: укажи корректные дату и время');
+  await expectInlineError(page, 'start-date', 'Укажи корректные дату и время.', 'start-at-error');
+  await expect(page.locator('#form-status')).toBeHidden();
   await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
   await expect(page.locator('#start-date')).toHaveValue('2035-05-20');
   await page.locator('#reminder-text').fill('Уточнение');
-  await expect(page.locator('#form-status')).toContainText('Время срабатывания');
+  await expectInlineError(page, 'start-date', 'Укажи корректные дату и время.', 'start-at-error');
+  await expect(page.locator('#reminder-text')).toBeFocused();
   await page.locator('#start-time').fill('13:30');
+  await expect(page.locator('#start-at-error')).toBeHidden();
+  await expect(page.locator('#start-date')).not.toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#form-status')).toBeHidden();
   expect(fixture.store.reminders).toHaveLength(0);
+});
+
+test('422 errors follow the submitted values and clear independently as fields change', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#schedule-type').selectOption('every_days');
+  const days = page.locator('#interval-days');
+  const summary = page.locator('#form-status');
+  await days.fill('0');
+  await page.locator('#preview-button').click();
+  await expect(days).toBeFocused();
+  await expectInlineError(page, 'interval-days', 'Введи целое число от 1.');
+  await expect(summary).toBeHidden();
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+
+  await days.fill('36501');
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { status: 422, body: { detail: [
+    { loc: ['body', 'interval_days'], type: 'less_than_equal', ctx: { le: 36500 } },
+    { loc: ['body', 'start_at'], msg: 'Input should be a valid datetime' },
+  ] } });
+  await page.locator('#preview-button').click();
+  await expect(summary).toHaveText('Проверь выделенные поля.');
+  await expectInlineError(page, 'interval-days', 'Введи число не больше 36500.');
+  await expectInlineError(page, 'start-time', 'Укажи корректные дату и время.', 'start-at-error');
+  await days.fill('3');
+  await expect(days).toBeFocused();
+  await expect(days).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#interval-days-error')).toBeHidden();
+  await expect(summary).toBeHidden();
+  await expectInlineError(page, 'start-time', 'Укажи корректные дату и время.', 'start-at-error');
+  await page.locator('#start-time').fill('13:30');
+  await expect(page.locator('#start-at-error')).toBeHidden();
+  await expect(page.locator('#reminder-form [aria-invalid="true"]')).toHaveCount(0);
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(1);
 });
 
 test('preview timeout aborts after 20 seconds and restores the form', async ({ page, fixture }) => {

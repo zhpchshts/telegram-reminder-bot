@@ -36,15 +36,15 @@ def test_tma_requests_have_timeout_no_store_and_friendly_error_mapping() -> None
     assert "API_REQUEST_TIMEOUT_MS" in javascript
     assert "window.clearTimeout(timeoutId)" in javascript
     assert "Array.isArray(detail)" in javascript
-    assert "Сессия Mini App устарела." in javascript
+    assert "Время сеанса истекло." in javascript
     assert "Напоминание уже удалено или недоступно." in javascript
-    assert "Напоминание изменилось в другом окне." in javascript
+    assert "Напоминание уже изменили." in javascript
     assert "Сервис временно недоступен." in javascript
     assert "Не удалось связаться с сервером." in javascript
     assert "isPotentiallyStateChangingRequest" in javascript
-    assert "Изменение могло сохраниться." in javascript
+    assert "Изменения могли сохраниться." in javascript
     assert "isTelegramLaunchContextError" in javascript
-    assert "Этот запуск Mini App предназначен для другого чата." in javascript
+    assert "Эта ссылка для другого чата." in javascript
     assert (
         "shouldShowTechnicalDetails = !isTelegramLaunchContextError(error)"
         in javascript
@@ -88,7 +88,7 @@ def test_tma_validates_frontend_limits_and_does_not_fake_next_run() -> None:
     javascript = read_tma_asset("app.js")
     styles = read_tma_asset("styles.css")
 
-    assert "DEFAULT_REMINDER_TEXT_MAX_LENGTH = 3900" in javascript
+    assert "DEFAULT_REMINDER_TEXT_MAX_LENGTH = 500" in javascript
     assert "DEFAULT_WEATHER_REMINDER_TEXT_MAX_LENGTH = 600" in javascript
     assert "DEFAULT_WEATHER_LOCATION_MAX_LENGTH = 100" in javascript
     assert "DEFAULT_WEATHER_LOCATION_MAX_COUNT = 5" in javascript
@@ -100,11 +100,18 @@ def test_tma_validates_frontend_limits_and_does_not_fake_next_run() -> None:
     assert "weatherLocations.length > weatherLocationMaxCount" in javascript
     assert "location.length > weatherLocationMaxLength" in javascript
     assert 'id="reminder-text-error"' in html
-    assert 'aria-describedby="reminder-text-hint reminder-text-error"' in html
-    assert "showReminderTextError(reminderTextErrors[0])" in javascript
+    assert 'id="reminder-text-counter"' in html
+    assert (
+        'aria-describedby="reminder-text-hint reminder-text-counter reminder-text-error"'
+        in html
+    )
+    assert "addFieldIssue(errors, elements.reminderText," in javascript
+    assert "Проверь выделенные поля." in javascript
     assert ".field-error" in styles
     assert "color: var(--danger-strong)" in styles
-    assert 'nextRun.textContent = "Не запланировано"' in javascript
+    assert (
+        'nextRun.textContent = "Следующее напоминание не запланировано"' in javascript
+    )
     assert "reminder.next_run_at || reminder.start_at" not in javascript
 
 
@@ -120,7 +127,7 @@ def test_tma_uses_revision_cas_and_idempotent_create_contract() -> None:
     assert "Math.random" not in javascript
     assert "state.pendingCreateRequest?.fingerprint !== fingerprint" in javascript
     assert "currentFingerprint !== state.pendingCreateRequest.fingerprint" in javascript
-    assert "повтор не создаст дубликат" in javascript
+    assert "Снова нажми «Создать» без правок — дубликата не будет." in javascript
     assert "isReminderCreateRequest(error)" in javascript
     assert "error?.status === 425" in javascript
 
@@ -146,8 +153,11 @@ def test_tma_refreshes_revision_without_losing_edit_draft_on_conflict() -> None:
     assert "resetForm" not in conflict_handler
     assert 'method: "PUT"' not in conflict_handler
     assert 'path === "/api/tma/reminder-preview"' not in conflict_handler
-    assert "Список обновлён — проверь данные и повтори удаление." in javascript
     assert (
-        "Черновик сохранён, версия обновлена. Проверь предпросмотр и повтори "
-        "сохранение." in javascript
+        "Список обновлён. Проверь напоминание и, если нужно, повтори удаление."
+        in javascript
+    )
+    assert (
+        "Напоминание уже изменили. Твои правки пока в форме. "
+        "При сохранении они заменят последние изменения." in javascript
     )

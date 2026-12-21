@@ -166,27 +166,30 @@
           <input id="timezone-name" name="timezone_name" type="hidden" />
 
           <label id="reminder-kind-control" class="field">
-            <span>Тип уведомления</span>
+            <span>Тип напоминания</span>
             <select id="reminder-kind" name="reminder_kind" required>
-              <option value="text">Обычное напоминание</option>
-              <option value="weather">Погода</option>
+              <option value="text">Обычное</option>
+              <option value="weather">Прогноз погоды</option>
             </select>
           </label>
 
           <div id="reminder-kind-static" class="field static-field" hidden>
-            <span class="static-field-label">Тип уведомления</span>
+            <span class="static-field-label">Тип напоминания</span>
             <span id="reminder-kind-static-value" class="static-field-value"></span>
           </div>
 
           <label class="field field-main">
-            <span id="reminder-text-label">Текст напоминания</span>
+            <span class="reminder-text-heading">
+              <span id="reminder-text-label">Текст напоминания</span>
+              <span id="reminder-text-counter" class="field-hint" hidden></span>
+            </span>
             <textarea
               id="reminder-text"
               name="reminder_text"
               rows="3"
               placeholder="Например: заказать воду"
               aria-label="Текст напоминания"
-              aria-describedby="reminder-text-hint reminder-text-error"
+              aria-describedby="reminder-text-hint reminder-text-counter reminder-text-error"
               required
             ></textarea>
 
@@ -196,53 +199,53 @@
 
           <div class="form-section">
             <label id="schedule-type-control" class="field">
-              <span>Повтор</span>
+              <span>Как часто напоминать</span>
               <select id="schedule-type" name="schedule_type" required>
                 <option value="once">Один раз</option>
-                <option value="yearly_date">Каждый год в дату</option>
-                <option value="every_days">Каждые N дней</option>
-                <option value="every_week">Каждые N недель</option>
-                <option value="monthly_weekday">N-й день недели месяца</option>
-                <option value="monthly_day">День месяца</option>
+                <option value="yearly_date">Каждый год</option>
+                <option value="every_days">Интервал в днях</option>
+                <option value="every_week">Интервал в неделях</option>
+                <option value="monthly_weekday">Месяц · день недели</option>
+                <option value="monthly_day">Месяц · число</option>
               </select>
             </label>
 
             <div id="schedule-type-static" class="field static-field" hidden>
-              <span class="static-field-label">Повтор</span>
+              <span class="static-field-label">Как часто напоминать</span>
               <span id="schedule-type-static-value" class="static-field-value"></span>
             </div>
 
             <div id="yearly-date-field" class="field" hidden>
-              <span>Дата ежегодного уведомления</span>
+              <span>Дата ежегодного напоминания</span>
 
               <div class="start-at-grid">
                 <label class="field compact-field">
-                  <span class="sr-only">Месяц ежегодного уведомления</span>
+                  <span class="sr-only">Месяц ежегодного напоминания</span>
                   <select
                     id="yearly-month"
                     name="yearly_month"
-                    aria-label="Месяц ежегодного уведомления"
-                    aria-describedby="start-at-error"
+                    aria-label="Месяц ежегодного напоминания"
                   ></select>
                 </label>
 
                 <label class="field compact-field">
-                  <span class="sr-only">День ежегодного уведомления</span>
+                  <span class="sr-only">День ежегодного напоминания</span>
                   <select
                     id="yearly-day"
                     name="yearly_day"
-                    aria-label="День ежегодного уведомления"
-                    aria-describedby="start-at-error"
+                    aria-label="День ежегодного напоминания"
                   ></select>
                 </label>
               </div>
+              <span id="yearly-date-error" class="field-error" hidden></span>
             </div>
 
             <div id="interval-days-field" class="field conditional-field">
               <label>
-                <span>Интервал в днях</span>
+                <span>Раз в сколько дней</span>
                 <input
                   id="interval-days"
+                  aria-describedby="interval-days-hint interval-days-error"
                   name="interval_days"
                   type="number"
                   min="1"
@@ -250,61 +253,71 @@
                   inputmode="numeric"
                 />
               </label>
+              <span id="interval-days-error" class="field-error" hidden></span>
+              <span id="interval-days-hint" class="field-hint">1 — каждый день, 3 — раз в три дня.</span>
             </div>
 
             <div id="weekly-fields" class="field-grid conditional-field">
               <label class="field">
-                <span>Интервал в неделях</span>
+                <span id="interval-weeks-label">Раз в сколько недель</span>
                 <input
                   id="interval-weeks"
+                  aria-labelledby="interval-weeks-label"
+                  aria-describedby="interval-weeks-error"
                   name="interval_weeks"
                   type="number"
                   min="1"
                   step="1"
                   inputmode="numeric"
                 />
+                <span id="interval-weeks-error" class="field-error" hidden></span>
               </label>
               <label class="field">
-                <span>День недели</span>
-                <select id="day-of-week" name="day_of_week">
-                  <option value="">Не выбрано</option>
+                <span id="day-of-week-label">День недели</span>
+                <select id="day-of-week" name="day_of_week" aria-labelledby="day-of-week-label" aria-describedby="day-of-week-error">
+                  <option value="">Выбери день</option>
                 </select>
+                <span id="day-of-week-error" class="field-error" hidden></span>
               </label>
             </div>
 
             <div id="monthly-weekday-fields" class="field-grid conditional-field">
               <label class="field">
-                <span>Неделя месяца</span>
-                <select id="month-week-number" name="month_week_number">
-                  <option value="">Не выбрано</option>
+                <span id="month-week-label">Какой по счёту в месяце</span>
+                <select id="month-week-number" name="month_week_number" aria-labelledby="month-week-label" aria-describedby="month-week-hint month-week-number-error">
+                  <option value="">Выбери номер</option>
                 </select>
+                <span id="month-week-number-error" class="field-error" hidden></span>
               </label>
+              <span id="month-week-hint" class="field-hint">Например, в первый понедельник или во вторую пятницу месяца.</span>
               <label class="field">
-                <span>День недели</span>
-                <select id="month-day-of-week" name="month_day_of_week">
-                  <option value="">Не выбрано</option>
+                <span id="month-day-of-week-label">День недели</span>
+                <select id="month-day-of-week" name="month_day_of_week" aria-labelledby="month-day-of-week-label" aria-describedby="month-day-of-week-error">
+                  <option value="">Выбери день</option>
                 </select>
+                <span id="month-day-of-week-error" class="field-error" hidden></span>
               </label>
             </div>
 
             <div id="month-day-field" class="field conditional-field">
               <label>
-                <span>День месяца</span>
-                <select id="month-day" name="month_day">
-                  <option value="">Не выбрано</option>
+                <span>Число месяца</span>
+                <select id="month-day" name="month_day" aria-describedby="month-day-error">
+                  <option value="">Выбери число</option>
                 </select>
               </label>
+              <span id="month-day-error" class="field-error" hidden></span>
             </div>
 
             <div id="start-at-field" class="field">
-              <span id="start-at-label">Первое срабатывание</span>
+              <span id="start-at-label">Когда напомнить</span>
 
               <input id="start-at" name="start_at" type="hidden" />
 
               <div id="start-at-fields" class="start-at-grid">
                 <label id="start-date-field" class="field compact-field">
                   <span id="start-date-label" class="sr-only">
-                    Дата первого срабатывания
+                    Дата напоминания
                   </span>
 
                   <input
@@ -319,7 +332,7 @@
 
                 <label id="start-time-field" class="field compact-field">
                   <span id="start-time-label" class="sr-only">
-                    Время первого срабатывания
+                    Время напоминания
                   </span>
 
                   <input
@@ -334,11 +347,12 @@
               </div>
 
               <span id="start-at-hint" class="field-hint"></span>
+              <span id="schedule-hint" class="field-hint" aria-live="polite" hidden></span>
               <span id="start-at-error" class="field-error" hidden></span>
             </div>
 
             <div id="next-notification-field" class="field" hidden>
-              <span>Следующее уведомление</span>
+              <span>Следующее напоминание</span>
               <span
                 id="next-notification-value"
                 class="field-hint"
@@ -367,7 +381,7 @@
                   role="tooltip"
                   tabindex="-1"
                 >
-                  Бот будет поднимать напоминание, заменяя предыдущую копию. Отметить выполнение сможет любой участник чата.
+                  Бот будет повторять напоминание до нажатия «Отметить выполненным».<span id="completion-group-hint" hidden> Это может сделать любой участник чата.</span>
                 </span>
               </span>
             </span>
@@ -383,15 +397,16 @@
           </div>
 
           <label id="completion-repeat-field" class="field" hidden>
-            <span>Если не выполнено, повторить через</span>
-            <select id="completion-repeat-interval" name="repeat_interval_minutes"></select>
-            <span class="field-hint">Предыдущая копия удаляется только после успешной отправки новой.</span>
+            <span id="completion-repeat-label">Интервал повтора</span>
+            <select id="completion-repeat-interval" name="repeat_interval_minutes" aria-labelledby="completion-repeat-label" aria-describedby="completion-repeat-hint completion-repeat-interval-error"></select>
+            <span id="completion-repeat-interval-error" class="field-error" hidden></span>
+            <span id="completion-repeat-hint" class="field-hint">Бот заменит предыдущее сообщение новым.</span>
           </label>
 
           <div id="auto-delete-field" class="auto-delete-field">
             <span class="auto-delete-heading">
               <label class="auto-delete-title" for="delete-after-two-days">
-                Удалять сообщение через 2 дня
+                Удалять сообщение через 2&nbsp;дня
               </label>
               <span class="auto-delete-help">
                 <button
@@ -408,7 +423,7 @@
                   role="tooltip"
                   tabindex="-1"
                 >
-                  Сообщение будет удалено примерно через два дня.
+                  Бот удалит сообщение из чата примерно через 2 дня после отправки. Расписание сохранится.
                 </span>
               </span>
             </span>
@@ -422,6 +437,10 @@
               <span class="auto-delete-switch-track" aria-hidden="true"></span>
             </label>
           </div>
+
+          <p id="completion-edit-hint" class="field-hint" hidden>
+            После сохранения бот перестанет повторять уже отправленное напоминание.
+          </p>
 
           <section
             id="preview"
@@ -443,9 +462,10 @@
               id="cancel-edit-button"
               class="secondary-button"
               type="button"
+              aria-label="Отменить изменения"
               hidden
             >
-              Отменить
+              Отмена
             </button>
           </div>
           </fieldset>
@@ -508,27 +528,28 @@
               class="secondary-button"
               type="button"
             >
-              Применить к чату
+              Использовать для чата
             </button>
           </fieldset>
 
           <form id="timezone-form" class="form settings-form">
             <label class="field">
-              <span>Указать вручную</span>
+              <span id="chat-timezone-label">Название часового пояса</span>
               <input
                 id="chat-timezone-name"
                 name="timezone_name"
                 type="text"
                 placeholder="Asia/Yekaterinburg"
                 autocomplete="off"
-                aria-describedby="chat-timezone-hint"
-                aria-errormessage="settings-status"
+                aria-labelledby="chat-timezone-label"
+                aria-describedby="chat-timezone-hint chat-timezone-name-error"
                 required
               />
+              <span id="chat-timezone-name-error" class="field-error" hidden></span>
             </label>
 
             <p id="chat-timezone-hint" class="field-hint">
-              Например, Asia/Yekaterinburg.
+              Введи название из списка, например Asia/Yekaterinburg.
               <a
                 href="https://timezonedb.com/time-zones"
                 target="_blank"
@@ -543,7 +564,7 @@
                 class="primary-button"
                 type="submit"
               >
-                Сохранить таймзону
+                Сохранить часовой пояс
               </button>
             </div>
           </form>
@@ -552,7 +573,7 @@
         <section class="card theme-card" aria-labelledby="theme-title">
           <div>
             <h2 id="theme-title">Оформление</h2>
-            <p class="muted">Переключение сохраняется на этом устройстве.</p>
+            <p class="muted">Выбранная тема сохранится на этом устройстве.</p>
           </div>
           <button
             id="theme-toggle-button"
@@ -575,7 +596,7 @@
             Срок действия ссылки истёк
           </h1>
           <button id="copy-app-command" class="primary-button" type="button">
-            Скопировать /app
+            Скопировать команду /app
           </button>
           <p class="fatal-error-message">
             Вернись в нужный чат, вставь команду и отправь. В ответе бота нажми
@@ -612,7 +633,7 @@
             Проверь подключение и попробуй ещё раз.
           </p>
           <button id="retry-bootstrap-button" class="primary-button" type="button">
-            Повторить
+            Попробовать снова
           </button>
           <details id="fatal-error-details-block" class="fatal-error-details" hidden>
             <summary>Технические сведения</summary>

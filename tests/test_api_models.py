@@ -62,7 +62,7 @@ def test_build_reminder_response() -> None:
         start_at=start_at,
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
         next_run_at=next_run_at,
         interval_days=3,
     )
@@ -316,7 +316,7 @@ def test_build_created_reminder_response() -> None:
         start_at=start_at,
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
         next_run_at=next_run_at,
         interval_days=3,
     )
@@ -480,7 +480,7 @@ def test_build_tma_bootstrap_response() -> None:
                 start_at=start_at,
                 timezone_name="Asia/Yekaterinburg",
                 is_repeating=True,
-                period="каждые 3 дн.",
+                period="раз в 3 дня",
                 interval_days=3,
             )
         ],
@@ -513,7 +513,7 @@ def test_build_tma_bootstrap_response() -> None:
                 start_at=start_at,
                 timezone_name="Asia/Yekaterinburg",
                 is_repeating=True,
-                period="каждые 3 дн.",
+                period="раз в 3 дня",
                 interval_days=3,
             )
         ],
@@ -539,7 +539,7 @@ def test_build_reminder_preview_response_for_repeating_reminder() -> None:
         start_at=start_at,
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
     )
 
 
@@ -597,7 +597,7 @@ def test_build_reminder_period_for_repeating_reminder() -> None:
             schedule_type="every_days",
             interval_days=3,
         )
-        == "каждые 3 дн."
+        == "раз в 3 дня"
     )
 
 

@@ -302,7 +302,7 @@ def test_build_active_reminders_list_messages_keeps_full_text_when_pages_fit(
     monkeypatch.setattr(
         reminder_service_module,
         "format_next_run_line",
-        lambda *args, **kwargs: "Следующее срабатывание: 10 июня в 12:12",
+        lambda *args, **kwargs: "Следующее напоминание: 10 июня 2099 года в 12:12",
     )
 
     result = build_active_reminders_list_messages_for_chat(chat_id=100)
@@ -459,13 +459,9 @@ def test_build_created_reminder_text_for_once_reminder(
         assert timezone_name == "Asia/Yekaterinburg"
         return "10.06.2026 12:12"
 
-    def fake_format_next_run_line(
-        reminder_id: int,
-        timezone_name: str | None = None,
-    ) -> str:
+    def fake_get_next_run_at(reminder_id: int) -> datetime:
         assert reminder_id == 42
-        assert timezone_name == "Asia/Yekaterinburg"
-        return "Следующее срабатывание: 10.06.2026 12:12"
+        return start_at
 
     monkeypatch.setattr(
         reminder_service_module,
@@ -473,9 +469,7 @@ def test_build_created_reminder_text_for_once_reminder(
         fake_format_datetime_ru,
     )
     monkeypatch.setattr(
-        reminder_service_module,
-        "format_next_run_line",
-        fake_format_next_run_line,
+        reminder_service_module, "get_next_run_at", fake_get_next_run_at
     )
 
     result = build_created_reminder_text(
@@ -489,13 +483,44 @@ def test_build_created_reminder_text_for_once_reminder(
     )
 
     assert result == (
-        "Одноразовое напоминание создано.\n"
-        "\n"
-        "ID: 42\n"
-        "Таймзона: Asia/Yekaterinburg\n"
-        "Первое срабатывание: 10.06.2026 12:12\n"
-        "Следующее срабатывание: 10.06.2026 12:12\n"
-        "Текст: Проверить релиз"
+        "Напоминание создано.\n"
+        "Проверить релиз\n\n"
+        "Напомню 10.06.2026 12:12.\n"
+        "Часовой пояс — Asia/Yekaterinburg.\n"
+        "Номер напоминания — 42."
+    )
+
+
+@pytest.mark.parametrize(
+    ("next_run_at", "expected_time"),
+    [
+        (
+            datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc),
+            "Напомню 29 марта 2026 года в 03:00.",
+        ),
+        (
+            None,
+            "Выбранное время — 29 марта 2026 года в 02:30.\n"
+            "Следующее напоминание не запланировано.",
+        ),
+    ],
+)
+def test_once_confirmation_uses_scheduled_time_across_clock_change(
+    monkeypatch, next_run_at, expected_time
+) -> None:
+    monkeypatch.setattr(
+        reminder_service_module, "get_next_run_at", lambda _: next_run_at
+    )
+    data = ReminderCreateData(
+        reminder_text="Позвонить",
+        schedule_type="once",
+        start_at=datetime(2026, 3, 29, 2, 30),
+        timezone_name="Europe/Berlin",
+    )
+    assert build_created_reminder_text(reminder_id=42, data=data) == (
+        "Напоминание создано.\nПозвонить\n\n"
+        f"{expected_time}\n"
+        "Часовой пояс — Europe/Berlin.\nНомер напоминания — 42."
     )
 
 
@@ -503,24 +528,22 @@ def test_build_created_reminder_text_for_repeating_reminder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     start_at = datetime(2026, 6, 10, 12, 12)
+    next_run_at = datetime(2026, 6, 13, 12, 12)
     period_calls: list[dict[str, object]] = []
+    formatted_times: list[datetime] = []
 
     def fake_format_period_line(**kwargs: object) -> str:
         period_calls.append(kwargs)
-        return "каждые 3 дня"
+        return "раз в 3 дня"
 
     def fake_format_datetime_ru(value: datetime, timezone_name: str) -> str:
-        assert value == start_at
+        formatted_times.append(value)
         assert timezone_name == "Asia/Yekaterinburg"
-        return "10.06.2026 12:12"
+        return value.strftime("%d.%m.%Y %H:%M")
 
-    def fake_format_next_run_line(
-        reminder_id: int,
-        timezone_name: str | None = None,
-    ) -> str:
+    def fake_get_next_run_at(reminder_id: int) -> datetime:
         assert reminder_id == 42
-        assert timezone_name == "Asia/Yekaterinburg"
-        return "Следующее срабатывание: 13.06.2026 12:12"
+        return next_run_at
 
     monkeypatch.setattr(
         reminder_service_module,
@@ -533,9 +556,7 @@ def test_build_created_reminder_text_for_repeating_reminder(
         fake_format_datetime_ru,
     )
     monkeypatch.setattr(
-        reminder_service_module,
-        "format_next_run_line",
-        fake_format_next_run_line,
+        reminder_service_module, "get_next_run_at", fake_get_next_run_at
     )
 
     result = build_created_reminder_text(
@@ -551,14 +572,14 @@ def test_build_created_reminder_text_for_repeating_reminder(
 
     assert result == (
         "Повторяющееся напоминание создано.\n"
-        "\n"
-        "ID: 42\n"
-        "Период: каждые 3 дня\n"
-        "Таймзона: Asia/Yekaterinburg\n"
-        "Первое срабатывание: 10.06.2026 12:12\n"
-        "Следующее срабатывание: 13.06.2026 12:12\n"
-        "Текст: Проверить релиз"
+        "Проверить релиз\n\n"
+        "Повтор: раз в 3 дня\n"
+        "Первое напоминание: 10.06.2026 12:12\n"
+        "Следующее напоминание: 13.06.2026 12:12\n"
+        "Часовой пояс — Asia/Yekaterinburg.\n"
+        "Номер напоминания — 42."
     )
+    assert formatted_times == [start_at, next_run_at]
     assert period_calls == [
         {
             "schedule_type": "every_days",
@@ -581,9 +602,7 @@ def test_build_created_reminder_messages_preserves_short_output(
         timezone_name="Asia/Yekaterinburg",
     )
     monkeypatch.setattr(
-        reminder_service_module,
-        "format_next_run_line",
-        lambda *args, **kwargs: "Следующее срабатывание: 10 июня в 12:12",
+        reminder_service_module, "get_next_run_at", lambda _: data.start_at
     )
 
     result = build_created_reminder_messages(reminder_id=42, data=data)
@@ -604,9 +623,7 @@ def test_build_created_reminder_messages_splits_max_text_without_data_loss(
         day_of_week="WED",
     )
     monkeypatch.setattr(
-        reminder_service_module,
-        "format_next_run_line",
-        lambda *args, **kwargs: "Следующее срабатывание: 10 июня в 12:12",
+        reminder_service_module, "get_next_run_at", lambda _: data.start_at
     )
 
     result = build_created_reminder_messages(
@@ -617,6 +634,8 @@ def test_build_created_reminder_messages_splits_max_text_without_data_loss(
     assert len(result) == 2
     assert all(len(message) <= TELEGRAM_MESSAGE_MAX_LENGTH for message in result)
     assert result[0].startswith("Повторяющееся напоминание создано.")
+    assert result[0].count("10 июня 2099 года в 12:12") == 1
+    assert reminder_text not in result[0]
     assert result[0].endswith("Текст напоминания — в следующем сообщении.")
     assert result[1] == f"Текст: {reminder_text}"
 
@@ -644,7 +663,7 @@ def test_build_active_reminders_list_messages_caps_pages_and_keeps_valid_html(
     monkeypatch.setattr(
         reminder_service_module,
         "format_next_run_line",
-        lambda *args, **kwargs: "Следующее срабатывание: 10 июня в 12:12",
+        lambda *args, **kwargs: "Следующее напоминание: 10 июня 2099 года в 12:12",
     )
 
     result = build_active_reminders_list_messages_for_chat(chat_id=100)

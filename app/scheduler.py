@@ -248,9 +248,9 @@ def format_next_run_line(
 ) -> str:
     next_run_at = get_next_run_at(reminder_id)
     if not next_run_at:
-        return "Следующее срабатывание: не запланировано"
+        return "Следующее напоминание не запланировано"
 
-    return f"Следующее срабатывание: {format_datetime_ru(next_run_at, timezone_name)}"
+    return f"Следующее напоминание: {format_datetime_ru(next_run_at, timezone_name)}"
 
 
 def build_reminder_message(reminder_text: str, reminder_kind: str) -> str:

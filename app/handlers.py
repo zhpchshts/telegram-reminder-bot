@@ -145,12 +145,11 @@ async def reject_past_datetime(
 
     if show_candidate:
         lines.append(
-            f"Первое подходящее срабатывание получилось: "
-            f"{format_datetime_ru(start_at, timezone_name)}"
+            f"Первое напоминание по расписанию — {format_datetime_ru(start_at, timezone_name)}."
         )
 
     lines.append(
-        f"Сейчас в таймзоне {timezone_name}: {format_datetime_ru(now, timezone_name)}"
+        f"Сейчас ({timezone_name}) — {format_datetime_ru(now, timezone_name)}."
     )
 
     await message.answer("\n".join(lines))

@@ -603,29 +603,29 @@ def _build_created_reminder_lines(
     reminder_id: int,
     data: ReminderCreateData,
 ) -> list[str]:
-    header = (
-        "Одноразовое напоминание создано."
-        if data.schedule_type == "once"
-        else "Повторяющееся напоминание создано."
+    once = data.schedule_type == "once"
+    header = "Напоминание создано." if once else "Повторяющееся напоминание создано."
+    answer_lines = [header, data.reminder_text, ""]
+    next_run_at = get_next_run_at(reminder_id)
+    first_run = format_datetime_ru(data.start_at, data.timezone_name)
+    next_run = (
+        format_datetime_ru(next_run_at, data.timezone_name)
+        if next_run_at is not None
+        else None
     )
-    answer_lines = [
-        header,
-        "",
-        f"ID: {reminder_id}",
-    ]
-
-    if data.schedule_type != "once":
-        answer_lines.append("Период: " + build_period_line_for_create_data(data))
-
-    answer_lines.extend(
-        [
-            f"Таймзона: {data.timezone_name}",
-            f"Первое срабатывание: {format_datetime_ru(data.start_at, data.timezone_name)}",
-            format_next_run_line(reminder_id, data.timezone_name),
-            f"Текст: {data.reminder_text}",
-        ]
-    )
-
+    if not once:
+        answer_lines.append("Повтор: " + build_period_line_for_create_data(data))
+    if next_run is None:
+        answer_lines.append(f"Выбранное время — {first_run}.")
+        answer_lines.append("Следующее напоминание не запланировано.")
+    elif once:
+        answer_lines.append(f"Напомню {next_run}.")
+    else:
+        if first_run != next_run:
+            answer_lines.append(f"Первое напоминание: {first_run}")
+        answer_lines.append(f"Следующее напоминание: {next_run}")
+    answer_lines.append(f"Часовой пояс — {data.timezone_name}.")
+    answer_lines.append(f"Номер напоминания — {reminder_id}.")
     return answer_lines
 
 
@@ -655,9 +655,11 @@ def build_created_reminder_messages(
     if len(answer_text) <= TELEGRAM_MESSAGE_MAX_LENGTH:
         return (answer_text,)
 
+    header, _, *details = answer_lines
     metadata_text = "\n".join(
         [
-            *answer_lines[:-1],
+            header,
+            *details,
             "Текст напоминания — в следующем сообщении.",
         ]
     )
@@ -815,7 +817,7 @@ def build_active_reminders_list_messages_for_chat(
     while True:
         footer = (
             f"Показаны {shown_count} из {total_count}. "
-            "Полный список и полный текст — в Mini App: /app."
+            "Открой /app, чтобы увидеть весь список и полные тексты."
         )
         candidate_page = _build_active_reminder_list_page(
             page_blocks[-1],

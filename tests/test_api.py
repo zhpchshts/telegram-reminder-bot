@@ -165,7 +165,7 @@ def test_get_tma_bootstrap_returns_response(
             start_at=start_at,
             timezone_name="Asia/Yekaterinburg",
             is_repeating=True,
-            period="каждые 3 дн.",
+            period="раз в 3 дня",
             interval_days=3,
         )
     ]
@@ -210,7 +210,7 @@ def test_get_tma_reminders_returns_response_models(
             start_at=start_at,
             timezone_name="Asia/Yekaterinburg",
             is_repeating=True,
-            period="каждые 3 дн.",
+            period="раз в 3 дня",
             interval_days=3,
         )
     ]
@@ -234,7 +234,7 @@ def test_preview_tma_reminder_returns_normalized_preview() -> None:
         start_at=datetime.fromisoformat("2099-06-10T12:12:00+05:00"),
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
         next_run_at=datetime.fromisoformat("2099-06-10T12:12:00+05:00"),
     )
 
@@ -284,8 +284,7 @@ def test_preview_tma_reminder_accepts_monthly_weekday_value_from_form_options() 
     assert result.schedule_type == "monthly_weekday"
     assert result.start_at == datetime.fromisoformat("2099-06-18T12:12:00+05:00")
     assert result.period is not None
-    assert "3" in result.period
-    assert "четвер" in result.period
+    assert result.period == "в третий четверг каждого месяца"
 
 
 def test_preview_tma_reminder_normalizes_monthly_day_start_at() -> None:
@@ -319,7 +318,7 @@ def test_preview_tma_reminder_normalizes_last_month_day_start_at() -> None:
     )
 
     assert result.start_at == datetime.fromisoformat("2099-02-28T12:12:00+05:00")
-    assert result.period == "каждый месяц в последний день"
+    assert result.period == "в последний день каждого месяца"
 
 
 def test_preview_tma_reminder_normalizes_monthly_weekday_to_next_month() -> None:
@@ -341,8 +340,7 @@ def test_preview_tma_reminder_normalizes_monthly_weekday_to_next_month() -> None
     assert result.schedule_type == "monthly_weekday"
     assert result.start_at == datetime.fromisoformat("2099-07-10T12:12:00+05:00")
     assert result.period is not None
-    assert "2" in result.period
-    assert "пятниц" in result.period
+    assert result.period == "во вторую пятницу каждого месяца"
 
 
 def test_create_tma_reminder_returns_response(
@@ -406,7 +404,7 @@ def test_create_tma_reminder_returns_response(
         start_at=expected_data.start_at,
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
         interval_days=3,
     )
 
@@ -584,7 +582,7 @@ def test_update_tma_reminder_returns_response(
         start_at=expected_data.start_at,
         timezone_name="Asia/Yekaterinburg",
         is_repeating=True,
-        period="каждые 3 дн.",
+        period="раз в 3 дня",
         interval_days=3,
     )
 

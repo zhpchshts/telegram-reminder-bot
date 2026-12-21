@@ -565,7 +565,7 @@ def test_reject_past_datetime_includes_present_boundary(
         assert message.answers == [
             (
                 "Дата и время должны быть в будущем.\n\n"
-                "Сейчас в таймзоне Asia/Yekaterinburg: 08 июня в 12:12",
+                "Сейчас (Asia/Yekaterinburg) — 08 июня 2026 года в 12:12.",
                 {},
             )
         ]

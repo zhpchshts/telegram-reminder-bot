@@ -526,7 +526,7 @@ def test_tma_bootstrap_endpoint_accepts_valid_tma_init_data(
             "start_at": "2099-06-10T12:12:00",
             "timezone_name": "Asia/Yekaterinburg",
             "is_repeating": True,
-            "period": "каждые 3 дн.",
+            "period": "раз в 3 дня",
             "interval_days": 3,
             "interval_weeks": None,
             "day_of_week": None,
@@ -560,7 +560,7 @@ def test_tma_reminder_preview_endpoint_accepts_valid_tma_init_data(
         "next_run_at": "2099-06-10T12:12:00+05:00",
         "timezone_name": "Asia/Yekaterinburg",
         "is_repeating": True,
-        "period": "каждые 3 дн.",
+        "period": "раз в 3 дня",
     }
 
 
@@ -664,7 +664,7 @@ def test_get_tma_reminders_endpoint_accepts_valid_tma_init_data(
             "start_at": "2099-06-10T12:12:00",
             "timezone_name": "Asia/Yekaterinburg",
             "is_repeating": True,
-            "period": "каждые 3 дн.",
+            "period": "раз в 3 дня",
             "interval_days": 3,
             "interval_weeks": None,
             "day_of_week": None,
@@ -787,7 +787,7 @@ def test_create_tma_reminder_endpoint_accepts_valid_tma_init_data(
     assert response_json["start_at"].startswith("2099-06-10T12:12:00")
     assert response_json["timezone_name"] == "Asia/Yekaterinburg"
     assert response_json["is_repeating"] is True
-    assert response_json["period"] == "каждые 3 дн."
+    assert response_json["period"] == "раз в 3 дня"
     assert response_json["interval_days"] == 3
     assert response_json["interval_weeks"] is None
     assert response_json["day_of_week"] is None

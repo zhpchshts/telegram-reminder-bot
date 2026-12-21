@@ -1571,7 +1571,7 @@ def test_format_next_run_line_when_job_not_found(monkeypatch) -> None:
 
     result = format_next_run_line(999)
 
-    assert result == "Следующее срабатывание: не запланировано"
+    assert result == "Следующее напоминание не запланировано"
 
 
 def test_format_next_run_line_when_job_exists(monkeypatch) -> None:
@@ -1580,7 +1580,7 @@ def test_format_next_run_line_when_job_exists(monkeypatch) -> None:
 
     result = format_next_run_line(1)
 
-    assert result == "Следующее срабатывание: 08 июня в 12:12"
+    assert result == "Следующее напоминание: 08 июня 2026 года в 12:12"
 
 
 @pytest.mark.parametrize("text", ["Тест once", "<b>Купить чай & кофе</b>\n2 < 3"])

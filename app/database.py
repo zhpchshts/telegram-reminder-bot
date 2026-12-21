@@ -152,7 +152,8 @@ def _create_reminder_in_db(
         ).fetchone()
         if int(active_count["active_count"]) >= MAX_ACTIVE_REMINDERS_PER_CHAT:
             raise ActiveReminderLimitError(
-                "Достигнут лимит активных напоминаний для этого чата."
+                f"Достигнут лимит активных напоминаний в чате — {MAX_ACTIVE_REMINDERS_PER_CHAT}. "
+                "Чтобы создать ещё одно, удали ненужное."
             )
 
         cursor = connection.execute(

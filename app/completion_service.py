@@ -645,18 +645,18 @@ async def claim_completion_callback(
         completed_at=datetime.now(timezone.utc),
     )
     outcome = str(result["outcome"])
-    response_text = "Не удалось обработать кнопку."
+    response_text = "Не удалось отметить выполнение. Попробуй ещё раз."
     action = "none"
     if outcome == "completing":
-        response_text = "Отмечено как выполненное."
+        response_text = "Выполнено."
         action = "publish"
     elif outcome == "completed":
         response_text = "Выполнено."
         action = "edit"
     elif outcome == "already_completing":
-        response_text = "Уже отмечено выполненным."
+        response_text = "Это напоминание уже выполнено."
     elif outcome == "already_completed":
-        response_text = "Уже отмечено выполненным."
+        response_text = "Это напоминание уже выполнено."
         occurrence = result["occurrence"]
         if (
             occurrence["completion_callback_message_id"] is None
@@ -664,12 +664,14 @@ async def claim_completion_callback(
         ):
             action = "remove_keyboard"
     elif outcome in {"inactive", "reminder_inactive", "obsolete"}:
-        response_text = "Это срабатывание уже неактуально."
+        response_text = (
+            "Эта кнопка устарела. Проверь последнее сообщение с напоминанием."
+        )
         action = "remove_keyboard"
     elif outcome == "wrong_chat":
         response_text = "Кнопка относится к другому чату."
     elif outcome == "missing":
-        response_text = "Напоминание больше не активно."
+        response_text = "Напоминание больше не действует."
 
     return {
         **result,

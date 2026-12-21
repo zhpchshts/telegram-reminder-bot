@@ -110,37 +110,41 @@ async def set_bot_commands(bot: Bot) -> None:
             BotCommand(command="start", description="Запустить бота"),
             BotCommand(command="help", description="Показать справку"),
             BotCommand(command="examples", description="Показать примеры команд"),
-            BotCommand(command="app", description="Управлять напоминаниями"),
-            BotCommand(command="remind", description="Одноразовое напоминание"),
-            BotCommand(command="every_days", description="Повтор каждые N дней"),
+            BotCommand(command="app", description="Открыть Незабудку"),
+            BotCommand(command="remind", description="Создать разовое напоминание"),
+            BotCommand(command="every_days", description="Повтор по дням"),
             BotCommand(
                 command="every_days_from",
-                description="Повтор каждые N дней с даты",
+                description="Повтор по дням с выбранной даты",
             ),
             BotCommand(
                 command="every_week",
-                description="Повтор каждые N недель",
+                description="Повтор по неделям",
             ),
             BotCommand(
                 command="every_week_from",
-                description="Повтор каждые N недель с даты",
+                description="Повтор по неделям с выбранной даты",
             ),
             BotCommand(
                 command="monthly_weekday",
-                description="Повтор в N-й день недели месяца",
+                description="Повтор по дню недели, например в первую среду месяца",
             ),
             BotCommand(
                 command="monthly_weekday_from",
-                description="Месячный повтор с даты",
+                description="С выбранной даты, например в первую среду месяца",
             ),
-            BotCommand(command="monthly_day", description="Повтор в день месяца"),
+            BotCommand(command="monthly_day", description="Повтор по числу месяца"),
             BotCommand(
                 command="monthly_day_from",
-                description="Повтор в день месяца с даты",
+                description="Повтор по числу месяца с выбранной даты",
             ),
-            BotCommand(command="timezone", description="Показать или задать таймзону"),
+            BotCommand(
+                command="timezone", description="Узнать или изменить часовой пояс чата"
+            ),
             BotCommand(command="list", description="Показать активные напоминания"),
-            BotCommand(command="delete", description="Удалить напоминание"),
+            BotCommand(
+                command="delete", description="Удалить напоминание для всего чата"
+            ),
         ]
     )
 

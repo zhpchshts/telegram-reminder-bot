@@ -92,7 +92,7 @@ PARSE_CASES = [
                 timezone_name=TIMEZONE_NAME,
                 interval_days=3,
             ),
-            reject_past_heading="Дата и время старта должны быть в будущем.",
+            reject_past_heading="Укажи дату и время начала в будущем.",
         ),
     ),
     ParseCase(
@@ -126,9 +126,7 @@ PARSE_CASES = [
                 interval_weeks=2,
                 day_of_week="SUN",
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -163,9 +161,7 @@ PARSE_CASES = [
                 day_of_week="MON",
                 month_week_number=1,
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -195,9 +191,7 @@ PARSE_CASES = [
                 timezone_name=TIMEZONE_NAME,
                 month_day=11,
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -227,7 +221,9 @@ def test_split_command_text_with_missing_parts() -> None:
 
 
 def test_parse_min_int_rejects_non_integer_value() -> None:
-    with pytest.raises(ReminderParseError, match="N должно быть целым числом."):
+    with pytest.raises(
+        ReminderParseError, match="Укажи интервал повтора целым числом."
+    ):
         parse_every_days_command(
             "/every_days abc 12:12 Текст напоминания",
             TIMEZONE_NAME,
@@ -236,7 +232,9 @@ def test_parse_min_int_rejects_non_integer_value() -> None:
 
 
 def test_parse_min_int_rejects_value_out_of_range() -> None:
-    with pytest.raises(ReminderParseError, match="N должно быть больше или равно 1."):
+    with pytest.raises(
+        ReminderParseError, match="Интервал повтора должен быть не меньше 1."
+    ):
         parse_every_days_command(
             "/every_days 0 12:12 Текст напоминания",
             TIMEZONE_NAME,

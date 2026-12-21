@@ -310,13 +310,17 @@ def test_active_reminder_limit_is_atomic_and_scoped_to_chat(
         start_at=datetime(2099, 6, 8, 12, 13),
     )
 
-    with pytest.raises(database.ActiveReminderLimitError):
+    with pytest.raises(database.ActiveReminderLimitError) as caught:
         database.create_reminder_in_db(
             chat_id=100,
             reminder_text="Лишнее",
             schedule_type="once",
             start_at=datetime(2099, 6, 8, 12, 14),
         )
+    assert str(caught.value) == (
+        "Достигнут лимит активных напоминаний в чате — 2. "
+        "Чтобы создать ещё одно, удали ненужное."
+    )
 
     other_chat_id = database.create_reminder_in_db(
         chat_id=200,

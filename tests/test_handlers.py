@@ -20,6 +20,9 @@ TIMEZONE_NAME = "Asia/Yekaterinburg"
 TIMEZONE = ZoneInfo(TIMEZONE_NAME)
 BOT = object()
 ISSUED_AT = 1_800_000_000
+LINK_WARNING = (
+    "Не пересылай это сообщение. По ссылке можно управлять напоминаниями этого чата."
+)
 
 
 def test_dispatcher_receives_bot_membership_update(monkeypatch) -> None:
@@ -165,6 +168,7 @@ def assert_button_signed_and_registered(
     assert "ссылка действует" not in text
     assert "6 дней" not in text
     assert "7 дней" not in text
+    assert text.endswith(LINK_WARNING)
     assert kwargs["parse_mode"] == "HTML"
     [[button]] = kwargs["reply_markup"].inline_keyboard
     assert button.text == "Открыть Незабудку"
@@ -227,7 +231,7 @@ CREATE_COMMAND_CASES = [
                 timezone_name=TIMEZONE_NAME,
                 interval_days=3,
             ),
-            reject_past_heading="Дата и время старта должны быть в будущем.",
+            reject_past_heading="Укажи дату и время начала в будущем.",
         ),
     ),
     CreateCommandCase(
@@ -261,9 +265,7 @@ CREATE_COMMAND_CASES = [
                 interval_weeks=2,
                 day_of_week="SUN",
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -298,9 +300,7 @@ CREATE_COMMAND_CASES = [
                 day_of_week="MON",
                 month_week_number=1,
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -330,9 +330,7 @@ CREATE_COMMAND_CASES = [
                 timezone_name=TIMEZONE_NAME,
                 month_day=11,
             ),
-            reject_past_heading=(
-                "Дата и время первого срабатывания должны быть в будущем."
-            ),
+            reject_past_heading=("Первое напоминание должно быть в будущем."),
             reject_past_show_candidate=True,
         ),
     ),
@@ -467,10 +465,9 @@ def test_create_command_answers_parse_error(
     assert message.answers == [
         (
             "Не хватает данных.\n\n"
-            "Формат:\n"
-            "/every_days N ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/every_days 3 12:12 Каждые три дня",
+            "/every_days ДНИ ЧЧ:ММ Текст\n\n"
+            "Раз в 3 дня\n"
+            "/every_days 3 12:12 Полить цветы",
             {},
         )
     ]
@@ -578,7 +575,7 @@ def test_reject_past_datetime_includes_present_boundary(
     [
         (
             ValueError("start_at must be in the future."),
-            "Не удалось создать напоминание. Проверь дату, время и параметры.",
+            "Не удалось создать напоминание. Проверь текст, дату, время и повтор.",
         ),
         (
             handlers.ReminderSchedulingError("scheduler unavailable"),
@@ -622,7 +619,7 @@ def test_timezone_command_answers_current_timezone() -> None:
     assert len(message.answers) == 1
 
     answer_text, kwargs = message.answers[0]
-    assert "Текущая таймзона этого чата:" in answer_text
+    assert "Часовой пояс чата — " in answer_text
     assert TIMEZONE_NAME in answer_text
     assert "/timezone Asia/Yekaterinburg" in answer_text
     assert "link_preview_options" in kwargs
@@ -662,10 +659,8 @@ def test_timezone_command_updates_timezone(monkeypatch: pytest.MonkeyPatch) -> N
     ]
     assert message.answers == [
         (
-            "Таймзона этого чата обновлена.\n\n"
-            "Теперь новые напоминания будут создаваться в таймзоне: Europe/Moscow\n\n"
-            "Уже созданные напоминания останутся в той таймзоне, "
-            "которая была установлена на момент их создания.",
+            "Часовой пояс чата изменён на Europe/Moscow.\n"
+            "Изменение действует только для новых напоминаний.",
             {},
         )
     ]
@@ -696,7 +691,9 @@ def test_timezone_command_answers_invalid_timezone(
     assert len(message.answers) == 1
 
     answer_text, kwargs = message.answers[0]
-    assert answer_text.startswith("Не смог распознать таймзону.")
+    assert answer_text.startswith(
+        "Не удалось распознать часовой пояс. Проверь название."
+    )
     assert "/timezone Asia/Yekaterinburg" in answer_text
     assert "link_preview_options" in kwargs
 
@@ -714,8 +711,8 @@ def test_app_command_answers_not_configured(
     register_button.assert_not_called()
     assert message.answers == [
         (
-            "Mini App пока не настроен.\n\n"
-            "Администратору нужно проверить BOT_TOKEN и TMA_DIRECT_URL.",
+            "Сейчас не удаётся открыть Незабудку.\n\n"
+            "/list — активные напоминания\n/examples — примеры команд",
             {},
         )
     ]
@@ -737,8 +734,8 @@ def test_app_command_has_no_launch_button_without_bot_token(
     register_button.assert_not_called()
     assert message.answers == [
         (
-            "Mini App пока не настроен.\n\n"
-            "Администратору нужно проверить BOT_TOKEN и TMA_DIRECT_URL.",
+            "Сейчас не удаётся открыть Незабудку.\n\n"
+            "/list — активные напоминания\n/examples — примеры команд",
             {},
         )
     ]
@@ -764,7 +761,7 @@ def test_app_command_sends_direct_link_button(
     asyncio.run(handlers.app_command(message))
 
     assert_button_signed_and_registered(message, sign_button, register_button)
-    assert message.answers[0][0] == "<b>Напоминания этого чата</b>"
+    assert message.answers[0][0] == f"<b>Напоминания этого чата</b>\n\n{LINK_WARNING}"
 
 
 def test_app_command_issues_button_without_sender(
@@ -782,7 +779,7 @@ def test_app_command_issues_button_without_sender(
     asyncio.run(handlers.app_command(message))
 
     answer_text, kwargs = message.answers[0]
-    assert answer_text == "<b>Напоминания этого чата</b>"
+    assert answer_text == f"<b>Напоминания этого чата</b>\n\n{LINK_WARNING}"
     launch_url = kwargs["reply_markup"].inline_keyboard[0][0].url
     assert launch_url is not None
     context = validate_tma_launch_token(
@@ -851,6 +848,7 @@ def test_app_command_does_not_register_unaddressable_message(
                 "следи за выполнением и получай прогноз погоды.",
                 "/help — справка",
                 "/examples — примеры команд",
+                "Нажми кнопку ниже, чтобы начать.",
             ),
         ),
         (
@@ -860,7 +858,7 @@ def test_app_command_does_not_register_unaddressable_message(
                 "<b>Напоминания этого чата</b>",
                 "/app — открыть Незабудку",
                 "/list — показать активные напоминания",
-                "/delete ID — удалить напоминание",
+                "/delete НОМЕР — сразу удалить напоминание для всего чата",
                 "/examples — примеры команд",
                 "<b>Создать напоминание командой</b>",
                 "<b>Часовой пояс чата</b>",
@@ -917,6 +915,8 @@ def test_formatted_commands_without_app_do_not_register_a_button(
 
     [(text, options)] = message.answers
     assert text.startswith("<b>")
+    assert LINK_WARNING not in text
+    assert "Нажми кнопку" not in text
     assert options["parse_mode"] == "HTML"
     assert options.get("reply_markup") is None
     register_button.assert_not_called()
@@ -977,7 +977,10 @@ def test_unknown_message_does_not_ignore_command_reply_to_any_message(
 @pytest.mark.parametrize(
     ("message_text", "heading"),
     [
-        ("создай напоминание", "Я пока понимаю только команды."),
+        (
+            "создай напоминание",
+            "Хочешь создать напоминание? Открой Незабудку и укажи, о чём и когда напомнить.",
+        ),
         ("/wrong", "Не знаю такую команду."),
     ],
 )
@@ -1006,7 +1009,7 @@ def test_unknown_message_sends_direct_link_button(
     assert_button_signed_and_registered(message, sign_button, register_button)
     assert (
         message.answers[0][0]
-        == f"{heading}\n\n/help — справка\n/examples — примеры команд"
+        == f"{heading}\n\n/help — справка\n/examples — примеры команд\n\n{LINK_WARNING}"
     )
 
 
@@ -1071,7 +1074,7 @@ def test_delete_reminder_deletes_active_reminder_for_chat(
             "chat_id": CHAT_ID,
         }
     ]
-    assert message.answers == [("Напоминание #123 удалено.", {})]
+    assert message.answers == [("Напоминание №123 удалено.", {})]
 
 
 def test_delete_reminder_answers_not_found(
@@ -1097,7 +1100,7 @@ def test_delete_reminder_answers_not_found(
     asyncio.run(handlers.delete_reminder(message))
 
     assert message.answers == [
-        ("Не нашёл активное напоминание с ID 123 в этом чате.", {})
+        ("В этом чате нет активного напоминания №123. Проверь номер в /list.", {})
     ]
 
 
@@ -1108,7 +1111,8 @@ def test_delete_reminder_answers_missing_id() -> None:
 
     assert message.answers == [
         (
-            "Укажи ID напоминания.\n\nФормат:\n/delete ID\n\nПример:\n/delete 1",
+            "Найди номер напоминания с помощью /list и отправь /delete с этим номером.\n"
+            "Напоминание удалится сразу для всего чата.",
             {},
         )
     ]
@@ -1121,7 +1125,9 @@ def test_delete_reminder_answers_non_integer_id() -> None:
 
     assert message.answers == [
         (
-            "ID должен быть числом.\nНапример: /delete 1",
+            "Укажи номер цифрами.\n\n"
+            "Найди номер напоминания с помощью /list и отправь /delete с этим номером.\n"
+            "Напоминание удалится сразу для всего чата.",
             {},
         )
     ]

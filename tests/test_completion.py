@@ -1043,7 +1043,7 @@ def test_sender_keeps_fast_callback_source_when_final_publication_fails(
                 user_id=200,
                 display_name="Участник",
             )
-            assert response == "Отмечено как выполненное."
+            assert response == "Выполнено."
             return message
 
     bot = FastCallbackBot()
@@ -1217,7 +1217,7 @@ def test_callback_marks_current_message_and_removes_keyboard(
         )
     )
 
-    assert repeated == "Уже отмечено выполненным."
+    assert repeated == "Это напоминание уже выполнено."
     assert bot.edited_markup == [
         {
             "chat_id": 100,
@@ -1278,7 +1278,7 @@ def test_completion_with_auto_delete_sends_final_and_queues_both_messages(
         )
     )
 
-    assert result == "Отмечено как выполненное."
+    assert result == "Выполнено."
     assert len(bot.sent) == 2
     assert bot.sent[1] == {
         "chat_id": 100,
@@ -1356,7 +1356,7 @@ def test_auto_delete_completion_is_confirmed_while_publication_is_pending(
             display_name="Участник",
         )
     )
-    assert response["response_text"] == "Уже отмечено выполненным."
+    assert response["response_text"] == "Это напоминание уже выполнено."
     assert response["action"] == "none"
 
 
@@ -1451,7 +1451,7 @@ def test_failed_publication_uses_confirmed_schedule_without_changing_source(
             display_name="Другой участник",
         )
     )
-    assert response == "Уже отмечено выполненным."
+    assert response == "Это напоминание уже выполнено."
     assert dict(read_completion_occurrence(occurrence_id)) == dict(occurrence)
     assert bot.edited_text == bot.edited_markup == bot.deleted == []
     assert len(attempted_at) == 4

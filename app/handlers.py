@@ -53,6 +53,9 @@ from app.tma_buttons import (
 router = Router()
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 COMMAND_HINTS = "/help — справка\n/examples — примеры команд"
+TMA_LINK_WARNING = (
+    "Не пересылай это сообщение. По ссылке можно управлять напоминаниями этого чата."
+)
 ParseCommand = Callable[[str | None, str], ReminderParseResult]
 
 
@@ -104,6 +107,7 @@ async def answer_with_tma_button(
     message: Message,
     text: str,
     *,
+    button_hint: str = "",
     unavailable_text: str | None = None,
     **answer_options: LinkPreviewOptions,
 ) -> None:
@@ -112,6 +116,9 @@ async def answer_with_tma_button(
     if keyboard is None and unavailable_text is not None:
         await message.answer(unavailable_text, **answer_options)
         return
+
+    if keyboard is not None:
+        text = f"{text}{button_hint}\n\n{TMA_LINK_WARNING}"
 
     sent = await message.answer(
         text, parse_mode="HTML", reply_markup=keyboard, **answer_options
@@ -183,7 +190,7 @@ async def create_schedule_and_confirm(
         return
     except ValueError:
         await message.answer(
-            "Не удалось создать напоминание. Проверь дату, время и параметры."
+            "Не удалось создать напоминание. Проверь текст, дату, время и повтор."
         )
         return
     answer_messages = build_created_reminder_messages(
@@ -210,7 +217,7 @@ async def answer_parse_error(
 
     if error_text == "Не понял день недели.":
         await message.answer(
-            f"Не понял день недели.\n\nПоддерживаемые значения:\n{WEEKDAY_HELP}"
+            f"Укажи день недели тремя латинскими буквами.\n\n{WEEKDAY_HELP}"
         )
         return
 
@@ -287,7 +294,9 @@ async def start(message: Message) -> None:
         "следи за выполнением и получай прогноз погоды.\n\n"
         f"{COMMAND_HINTS}"
     )
-    await answer_with_tma_button(message, text)
+    await answer_with_tma_button(
+        message, text, button_hint="\n\nНажми кнопку ниже, чтобы начать."
+    )
 
 
 @router.message(Command("app"))
@@ -296,8 +305,8 @@ async def app_command(message: Message) -> None:
         message,
         "<b>Напоминания этого чата</b>",
         unavailable_text=(
-            "Mini App пока не настроен.\n\n"
-            "Администратору нужно проверить BOT_TOKEN и TMA_DIRECT_URL."
+            "Сейчас не удаётся открыть Незабудку.\n\n"
+            "/list — активные напоминания\n/examples — примеры команд"
         ),
     )
 
@@ -308,18 +317,18 @@ async def help_command(message: Message) -> None:
         "<b>Напоминания этого чата</b>\n"
         "/app — открыть Незабудку\n"
         "/list — показать активные напоминания\n"
-        "/delete ID — удалить напоминание\n"
+        "/delete НОМЕР — сразу удалить напоминание для всего чата\n"
         "/examples — примеры команд\n\n"
         "<b>Создать напоминание командой</b>\n"
         "/remind — один раз\n"
-        "/every_days — каждые N дней\n"
-        "/every_week — каждые N недель\n"
-        "/monthly_weekday — например, каждый первый понедельник месяца\n"
+        "/every_days — например, раз в 3 дня\n"
+        "/every_week — например, раз в 2 недели по воскресеньям\n"
+        "/monthly_weekday — например, в первый понедельник месяца\n"
         "/monthly_day — в определённое число месяца\n"
-        f"Дни недели — {WEEKDAY_HELP}.\n\n"
+        f"Дни недели\n{WEEKDAY_HELP}\n\n"
         "<b>Часовой пояс чата</b>\n"
         "/timezone — узнать текущий пояс\n"
-        "Чтобы изменить его, укажи название в формате IANA. Например, "
+        "Чтобы изменить его, укажи название, например "
         "<code>/timezone Asia/Yekaterinburg</code>.\n"
         "Уже созданные напоминания сохранят свой часовой пояс.\n"
         f'<a href="{TIMEZONE_LOOKUP_URL}">Узнать свой часовой пояс</a>'
@@ -330,26 +339,27 @@ async def help_command(message: Message) -> None:
 @router.message(Command("examples"))
 async def examples_command(message: Message) -> None:
     await message.answer(
-        "Примеры команд:\n\n"
-        "Одноразовое напоминание:\n"
-        "/remind 2026-06-10 12:12 Проверить статус релиза\n\n"
-        "Каждый день:\n"
+        "Примеры команд\n"
+        "Вместо даты в примере укажи нужную дату в будущем.\n\n"
+        "Один раз\n"
+        "/remind 2030-06-10 12:12 Позвонить врачу\n\n"
+        "Каждый день\n"
         "/every_days 1 12:12 Выпить воду\n\n"
-        "Каждые 3 дня:\n"
-        "/every_days 3 12:12 Проверить задачу\n\n"
-        "Каждую субботу:\n"
+        "Раз в 3 дня\n"
+        "/every_days 3 12:12 Полить цветы\n\n"
+        "Каждую субботу\n"
         "/every_week 1 SAT 12:12 Запланировать покупки\n\n"
-        "Каждое второе воскресенье:\n"
-        "/every_week 2 SUN 12:12 Проверить регулярный отчёт\n\n"
-        "Каждый первый понедельник месяца:\n"
+        "Раз в 2 недели по воскресеньям\n"
+        "/every_week 2 SUN 12:12 Проверить отчёт\n\n"
+        "В первый понедельник месяца\n"
         "/monthly_weekday 1 MON 12:12 Оплатить сервисы\n\n"
-        "С кастомной датой старта:\n"
-        "/every_days_from 3 2026-06-10 12:12 Каждые три дня с 10 июня\n\n"
-        "Каждое 11 число месяца:\n"
+        "Раз в 3 дня с выбранной даты\n"
+        "/every_days_from 3 2030-06-10 12:12 Полить цветы\n\n"
+        "11-го числа каждого месяца\n"
         "/monthly_day 11 12:12 Оплатить интернет\n\n"
-        "Каждое 11 число месяца с кастомной датой старта:\n"
-        "/monthly_day_from 11 2026-07-01 12:12 Оплатить интернет\n\n"
-        "Таймзона:\n"
+        "11-го числа каждого месяца с выбранной даты\n"
+        "/monthly_day_from 11 2030-07-01 12:12 Оплатить интернет\n\n"
+        "Изменить часовой пояс чата\n"
         "/timezone Asia/Yekaterinburg"
     )
 
@@ -366,11 +376,10 @@ async def timezone_command(message: Message) -> None:
         current_timezone = get_chat_timezone_name(message.chat.id)
 
         await message.answer(
-            "Текущая таймзона этого чата:\n\n"
-            f"{current_timezone}\n\n"
-            "Чтобы изменить таймзону, отправь команду в формате:\n"
+            f"Часовой пояс чата — {current_timezone}.\n\n"
+            "Пример смены часового пояса\n"
             "/timezone Asia/Yekaterinburg\n\n"
-            "Узнать и скопировать свою таймзону можно здесь:\n"
+            "Найти свой часовой пояс\n"
             f"{TIMEZONE_LOOKUP_URL}",
             link_preview_options=NO_LINK_PREVIEW,
         )
@@ -383,22 +392,20 @@ async def timezone_command(message: Message) -> None:
 
     if not is_timezone_updated:
         await message.answer(
-            "Не смог распознать таймзону.\n\n"
-            "Используй IANA-формат, например:\n"
+            "Не удалось распознать часовой пояс. Проверь название.\n\n"
+            "Примеры\n"
             "/timezone Asia/Yekaterinburg\n"
             "/timezone Europe/Moscow\n"
             "/timezone Asia/Almaty\n\n"
-            "Узнать и скопировать свою таймзону можно здесь:\n"
+            "Найти свой часовой пояс\n"
             f"{TIMEZONE_LOOKUP_URL}",
             link_preview_options=NO_LINK_PREVIEW,
         )
         return
 
     await message.answer(
-        "Таймзона этого чата обновлена.\n\n"
-        f"Теперь новые напоминания будут создаваться в таймзоне: {timezone_name}\n\n"
-        "Уже созданные напоминания останутся в той таймзоне, "
-        "которая была установлена на момент их создания."
+        f"Часовой пояс чата изменён на {timezone_name}.\n"
+        "Изменение действует только для новых напоминаний."
     )
 
 
@@ -408,10 +415,8 @@ async def remind(message: Message, bot: Bot) -> None:
         message,
         bot,
         parser=parse_remind_command,
-        usage_text="Формат:\n/remind ГГГГ-ММ-ДД ЧЧ:ММ Текст",
-        invalid_datetime_text=(
-            "Не смог разобрать дату и время.\n\nНужный формат:\nГГГГ-ММ-ДД ЧЧ:ММ"
-        ),
+        usage_text="/remind ГГГГ-ММ-ДД ЧЧ:ММ Текст",
+        invalid_datetime_text="Укажи дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.",
     )
 
 
@@ -422,12 +427,11 @@ async def every_days(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_every_days_command,
         usage_text=(
-            "Формат:\n"
-            "/every_days N ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/every_days 3 12:12 Каждые три дня"
+            "/every_days ДНИ ЧЧ:ММ Текст\n\n"
+            "Раз в 3 дня\n"
+            "/every_days 3 12:12 Полить цветы"
         ),
-        invalid_datetime_text="Не смог разобрать время.\nНужный формат: ЧЧ:ММ",
+        invalid_datetime_text="Укажи время в формате ЧЧ:ММ, например 12:30.",
     )
 
 
@@ -437,10 +441,8 @@ async def every_days_from(message: Message, bot: Bot) -> None:
         message,
         bot,
         parser=parse_every_days_from_command,
-        usage_text="Формат:\n/every_days_from N ГГГГ-ММ-ДД ЧЧ:ММ Текст",
-        invalid_datetime_text=(
-            "Не смог разобрать дату и время.\nНужный формат: ГГГГ-ММ-ДД ЧЧ:ММ"
-        ),
+        usage_text="/every_days_from ДНИ ГГГГ-ММ-ДД ЧЧ:ММ Текст",
+        invalid_datetime_text="Укажи дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.",
     )
 
 
@@ -451,12 +453,11 @@ async def every_week(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_every_week_command,
         usage_text=(
-            "Формат:\n"
-            "/every_week N ДЕНЬ ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/every_week 2 SUN 12:12 Каждое второе воскресенье"
+            "/every_week НЕДЕЛИ ДЕНЬ ЧЧ:ММ Текст\n\n"
+            "Раз в 2 недели по воскресеньям\n"
+            "/every_week 2 SUN 12:12 Проверить отчёт"
         ),
-        invalid_datetime_text="Не смог разобрать время.\nНужный формат: ЧЧ:ММ",
+        invalid_datetime_text="Укажи время в формате ЧЧ:ММ, например 12:30.",
     )
 
 
@@ -467,14 +468,11 @@ async def every_week_from(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_every_week_from_command,
         usage_text=(
-            "Формат:\n"
-            "/every_week_from N ДЕНЬ ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/every_week_from 2 SUN 2026-06-14 12:12 Каждое второе воскресенье"
+            "/every_week_from НЕДЕЛИ ДЕНЬ ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
+            "Раз в 2 недели по воскресеньям с выбранной даты\n"
+            "/every_week_from 2 SUN 2030-06-16 12:12 Проверить отчёт"
         ),
-        invalid_datetime_text=(
-            "Не смог разобрать дату или время.\nНужный формат: ГГГГ-ММ-ДД ЧЧ:ММ"
-        ),
+        invalid_datetime_text="Укажи дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.",
     )
 
 
@@ -485,12 +483,11 @@ async def monthly_weekday(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_monthly_weekday_command,
         usage_text=(
-            "Формат:\n"
-            "/monthly_weekday N ДЕНЬ ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/monthly_weekday 1 MON 12:12 Каждый первый понедельник месяца"
+            "/monthly_weekday НОМЕР ДЕНЬ ЧЧ:ММ Текст\n\n"
+            "В первый понедельник месяца\n"
+            "/monthly_weekday 1 MON 12:12 Оплатить сервисы"
         ),
-        invalid_datetime_text="Не смог разобрать время.\nНужный формат: ЧЧ:ММ",
+        invalid_datetime_text="Укажи время в формате ЧЧ:ММ, например 12:30.",
     )
 
 
@@ -501,15 +498,11 @@ async def monthly_weekday_from(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_monthly_weekday_from_command,
         usage_text=(
-            "Формат:\n"
-            "/monthly_weekday_from N ДЕНЬ ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/monthly_weekday_from 1 MON 2026-07-01 12:12 Первый понедельник "
-            "месяца с июля"
+            "/monthly_weekday_from НОМЕР ДЕНЬ ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
+            "В первый понедельник месяца с выбранной даты\n"
+            "/monthly_weekday_from 1 MON 2030-07-01 12:12 Оплатить сервисы"
         ),
-        invalid_datetime_text=(
-            "Не смог разобрать дату или время.\nНужный формат: ГГГГ-ММ-ДД ЧЧ:ММ"
-        ),
+        invalid_datetime_text="Укажи дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.",
     )
 
 
@@ -520,12 +513,11 @@ async def monthly_day(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_monthly_day_command,
         usage_text=(
-            "Формат:\n"
-            "/monthly_day ДЕНЬ ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
+            "/monthly_day ЧИСЛО ЧЧ:ММ Текст\n\n"
+            "11-го числа каждого месяца\n"
             "/monthly_day 11 12:12 Оплатить интернет"
         ),
-        invalid_datetime_text="Не смог разобрать время.\nНужный формат: ЧЧ:ММ",
+        invalid_datetime_text="Укажи время в формате ЧЧ:ММ, например 12:30.",
     )
 
 
@@ -536,14 +528,11 @@ async def monthly_day_from(message: Message, bot: Bot) -> None:
         bot,
         parser=parse_monthly_day_from_command,
         usage_text=(
-            "Формат:\n"
-            "/monthly_day_from ДЕНЬ ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
-            "Пример:\n"
-            "/monthly_day_from 11 2026-07-01 12:12 Оплатить интернет"
+            "/monthly_day_from ЧИСЛО ГГГГ-ММ-ДД ЧЧ:ММ Текст\n\n"
+            "11-го числа каждого месяца с выбранной даты\n"
+            "/monthly_day_from 11 2030-07-01 12:12 Оплатить интернет"
         ),
-        invalid_datetime_text=(
-            "Не смог разобрать дату или время.\nНужный формат: ГГГГ-ММ-ДД ЧЧ:ММ"
-        ),
+        invalid_datetime_text="Укажи дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.",
     )
 
 
@@ -561,7 +550,10 @@ async def list_reminders(message: Message) -> None:
 
 @router.message(Command("delete"))
 async def delete_reminder(message: Message) -> None:
-    usage_text = "Укажи ID напоминания.\n\nФормат:\n/delete ID\n\nПример:\n/delete 1"
+    usage_text = (
+        "Найди номер напоминания с помощью /list и отправь /delete с этим номером.\n"
+        "Напоминание удалится сразу для всего чата."
+    )
 
     try:
         reminder_id = parse_delete_command(message.text)
@@ -571,7 +563,7 @@ async def delete_reminder(message: Message) -> None:
             return
 
         if str(error) == "ID должен быть числом.":
-            await message.answer("ID должен быть числом.\nНапример: /delete 1")
+            await message.answer(f"Укажи номер цифрами.\n\n{usage_text}")
             return
 
         await message.answer(str(error))
@@ -584,11 +576,11 @@ async def delete_reminder(message: Message) -> None:
 
     if not was_deleted:
         await message.answer(
-            f"Не нашёл активное напоминание с ID {reminder_id} в этом чате."
+            f"В этом чате нет активного напоминания №{reminder_id}. Проверь номер в /list."
         )
         return
 
-    await message.answer(f"Напоминание #{reminder_id} удалено.")
+    await message.answer(f"Напоминание №{reminder_id} удалено.")
 
 
 @router.message()
@@ -602,6 +594,6 @@ async def unknown_message(message: Message) -> None:
     if message.text.startswith("/"):
         heading = "Не знаю такую команду."
     else:
-        heading = "Я пока понимаю только команды."
+        heading = "Хочешь создать напоминание? Открой Незабудку и укажи, о чём и когда напомнить."
 
     await answer_with_tma_button(message, f"{heading}\n\n{COMMAND_HINTS}")

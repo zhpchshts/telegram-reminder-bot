@@ -17,7 +17,7 @@ LOGGER = logging.getLogger(__name__)
 
 @router.callback_query(F.data.startswith(COMPLETION_CALLBACK_PREFIX))
 async def completion_done_callback(callback: CallbackQuery, bot: Bot) -> None:
-    result_text = "Не удалось обработать кнопку."
+    result_text = "Не удалось отметить выполнение. Попробуй ещё раз."
     answer_attempted = False
     try:
         occurrence_id = parse_completion_callback_data(callback.data)

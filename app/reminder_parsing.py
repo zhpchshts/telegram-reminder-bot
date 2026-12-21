@@ -49,8 +49,8 @@ def parse_min_int(
     *,
     min_value: int = 1,
     max_value: int | None = None,
-    parse_error: str = "N должно быть целым числом.",
-    range_error: str = "N должно быть больше или равно 1.",
+    parse_error: str = "Укажи интервал повтора целым числом.",
+    range_error: str = "Интервал повтора должен быть не меньше 1.",
 ) -> int:
     try:
         result = int(value)
@@ -166,7 +166,7 @@ def parse_every_days_from_command(
             timezone_name=timezone_name,
             interval_days=interval_days,
         ),
-        reject_past_heading="Дата и время старта должны быть в будущем.",
+        reject_past_heading="Укажи дату и время начала в будущем.",
     )
 
 
@@ -243,7 +243,7 @@ def parse_every_week_from_command(
             interval_weeks=interval_weeks,
             day_of_week=day_of_week,
         ),
-        reject_past_heading="Дата и время первого срабатывания должны быть в будущем.",
+        reject_past_heading="Первое напоминание должно быть в будущем.",
         reject_past_show_candidate=True,
     )
 
@@ -262,8 +262,8 @@ def parse_monthly_weekday_command(
     month_week_number = parse_min_int(
         parts[1],
         max_value=5,
-        parse_error="N должно быть целым числом от 1 до 5.",
-        range_error="N должно быть от 1 до 5.",
+        parse_error="Укажи номер от 1 до 5, например 2 для второй среды месяца.",
+        range_error="Укажи номер от 1 до 5, например 2 для второй среды месяца.",
     )
     day_of_week = normalize_weekday(parts[2])
     timezone = ZoneInfo(timezone_name)
@@ -307,8 +307,8 @@ def parse_monthly_weekday_from_command(
     month_week_number = parse_min_int(
         parts[1],
         max_value=5,
-        parse_error="N должно быть целым числом от 1 до 5.",
-        range_error="N должно быть от 1 до 5.",
+        parse_error="Укажи номер от 1 до 5, например 2 для второй среды месяца.",
+        range_error="Укажи номер от 1 до 5, например 2 для второй среды месяца.",
     )
     day_of_week = normalize_weekday(parts[2])
     timezone = ZoneInfo(timezone_name)
@@ -333,7 +333,7 @@ def parse_monthly_weekday_from_command(
             month_week_number=month_week_number,
             day_of_week=day_of_week,
         ),
-        reject_past_heading="Дата и время первого срабатывания должны быть в будущем.",
+        reject_past_heading="Первое напоминание должно быть в будущем.",
         reject_past_show_candidate=True,
     )
 
@@ -353,8 +353,8 @@ def parse_monthly_day_command(
         parts[1],
         min_value=1,
         max_value=31,
-        parse_error="День месяца должен быть целым числом от 1 до 31.",
-        range_error="День месяца должен быть от 1 до 31.",
+        parse_error="Укажи число месяца от 1 до 31.",
+        range_error="Укажи число месяца от 1 до 31.",
     )
     timezone = ZoneInfo(timezone_name)
 
@@ -396,8 +396,8 @@ def parse_monthly_day_from_command(
         parts[1],
         min_value=1,
         max_value=31,
-        parse_error="День месяца должен быть целым числом от 1 до 31.",
-        range_error="День месяца должен быть от 1 до 31.",
+        parse_error="Укажи число месяца от 1 до 31.",
+        range_error="Укажи число месяца от 1 до 31.",
     )
     timezone = ZoneInfo(timezone_name)
 
@@ -419,7 +419,7 @@ def parse_monthly_day_from_command(
             timezone_name=timezone_name,
             month_day=month_day,
         ),
-        reject_past_heading="Дата и время первого срабатывания должны быть в будущем.",
+        reject_past_heading="Первое напоминание должно быть в будущем.",
         reject_past_show_candidate=True,
     )
 

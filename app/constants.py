@@ -162,6 +162,6 @@ SCHEMA_MIGRATIONS = {
     "client_request_status": "client_request_status TEXT",
 }
 
-WEEKDAY_HELP = "MON, TUE, WED, THU, FRI, SAT, SUN"
+WEEKDAY_HELP = "MON — пн, TUE — вт, WED — ср, THU — чт, FRI — пт, SAT — сб, SUN — вс"
 
 TIMEZONE_LOOKUP_URL = "https://www.addevent.com/c/documentation/tools/time-zone-lookup"

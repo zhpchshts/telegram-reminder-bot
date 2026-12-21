@@ -27,7 +27,7 @@ def test_invalid_completion_callback_is_always_answered() -> None:
 
     asyncio.run(handlers_module.completion_done_callback(callback, object()))
 
-    assert callback.answers == ["Не удалось обработать кнопку."]
+    assert callback.answers == ["Не удалось отметить выполнение. Попробуй ещё раз."]
 
 
 def test_internal_completion_error_is_always_answered(monkeypatch) -> None:
@@ -39,7 +39,7 @@ def test_internal_completion_error_is_always_answered(monkeypatch) -> None:
 
     asyncio.run(handlers_module.completion_done_callback(callback, object()))
 
-    assert callback.answers == ["Не удалось обработать кнопку."]
+    assert callback.answers == ["Не удалось отметить выполнение. Попробуй ещё раз."]
 
 
 @pytest.mark.parametrize("chat_id", [200, -100123], ids=["private", "group"])
@@ -80,10 +80,10 @@ def test_successful_completion_callback_returns_service_text(
 @pytest.mark.parametrize(
     "service_text",
     [
-        "Уже отмечено выполненным.",
-        "Это срабатывание уже неактуально.",
+        "Это напоминание уже выполнено.",
+        "Эта кнопка устарела. Проверь последнее сообщение с напоминанием.",
         "Кнопка относится к другому чату.",
-        "Напоминание больше не активно.",
+        "Напоминание больше не действует.",
     ],
 )
 def test_every_completion_result_is_answered(monkeypatch, service_text) -> None:
@@ -107,7 +107,7 @@ def test_callback_is_answered_before_slow_completion_work(monkeypatch) -> None:
 
     async def claim(*args, **kwargs):
         events.append("durable_claim")
-        return {"response_text": "Отмечено как выполненное."}
+        return {"response_text": "Выполнено."}
 
     async def finish(*args, **kwargs):
         events.append("slow_finish")
@@ -130,7 +130,7 @@ def test_answer_failure_does_not_skip_completion_work(monkeypatch) -> None:
     events = []
 
     async def claim(*args, **kwargs):
-        return {"response_text": "Отмечено как выполненное."}
+        return {"response_text": "Выполнено."}
 
     async def finish(*args, **kwargs):
         events.append("slow_finish")

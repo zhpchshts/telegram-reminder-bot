@@ -539,6 +539,43 @@ test('lower right corner of Delete targets the reminder that opened the menu', a
   await expect(menu(page, 2)).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('a reminder exactly at each display limit keeps its last character', async ({ page, fixture }) => {
+  const short = 'я'.repeat(79) + '🌷';
+  const medium = 'ю'.repeat(149) + '🌼';
+  fixture.store.reset({ reminders: [
+    reminder({ id: 1, reminder_text: short }),
+    reminder({ id: 2, reminder_text: medium }),
+  ] });
+  await openApp(page, fixture);
+  await expect(content(page, 2).locator('.reminder-title')).toHaveText(medium);
+  await openDelete(page);
+  await expect(page.getByRole('dialog').locator('.modal-excerpt')).toHaveText(short);
+});
+
+test('only the card and delete dialog shorten the text to 150 and 80 characters including ellipses', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const dialogStart = 'а'.repeat(78) + '🌷';
+  const cardStart = dialogStart + 'б'.repeat(69) + '🌼';
+  const fullText = cardStart + 'в'.repeat(351);
+  fixture.store.reset({ reminders: [reminder({ reminder_text: fullText, requires_completion: true, repeat_interval_minutes: 60 })] });
+  await openApp(page, fixture);
+  await page.locator('html').evaluate((root) => { root.style.fontSize = '20px'; });
+  await expect(content(page).locator('.reminder-title')).toHaveText(cardStart + '…');
+  await openDelete(page);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Отменить удаление нельзя. ' + dialogStart + '…', { useInnerText: true });
+  await expect(dialog.locator('#delete-confirmation-description')).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('button', { name: 'Удалить', exact: true })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await content(page).click();
+  await expect(page.locator('#reminder-text')).toHaveValue(fullText);
+  await page.locator('#preview-button').click();
+  await expect(page.locator('.preview-title')).toHaveText(fullText);
+  await page.locator('#save-button').click();
+  await expect(card(page)).toBeVisible();
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body.reminder_text).toBe(fullText);
+});
+
 test('last reminder menu fits above the trigger without scrolling and Escape restores focus', async ({ page, fixture }) => {
   fixture.store.reset({ reminders: Array.from({ length: 12 }, (_, i) =>
     reminder({ id: i + 1, reminder_text: `Запись ${i + 1}` })) });
@@ -561,7 +598,7 @@ test('delete modal cancel, Escape and keyboard focus leave the reminder intact',
   await openApp(page, fixture);
   await openDelete(page);
   const dialog = page.getByRole('dialog');
-  const cancel = dialog.getByRole('button', { name: 'Отменить' });
+  const cancel = dialog.getByRole('button', { name: 'Отмена' });
   const confirm = dialog.getByRole('button', { name: 'Удалить', exact: true });
   await expect(cancel).toBeFocused();
   await expect(page.locator('#app')).toHaveAttribute('inert', '');
@@ -1106,6 +1143,8 @@ test('320px screen keeps long text, actions and modal within viewport', async ({
   expect(headerLayout).toEqual({ textFitsHeading: true, textFitsViewport: true, textOverlapsButtons: false });
   await openDelete(page);
   expect(await noOverflow()).toBe(true);
+  await expect(page.getByRole('dialog')).toContainText('Напоминание удалится у всех в чате.');
+  await expect(page.getByRole('dialog')).toContainText('Отменить удаление нельзя.');
   const modal = await page.getByRole('dialog').boundingBox();
   expect(modal.x).toBeGreaterThanOrEqual(0);
   expect(modal.x + modal.width).toBeLessThanOrEqual(321);
@@ -1160,6 +1199,9 @@ for (const [schedule, controls, expected] of [
   });
 }
 
+// Long words keep the six-line clamp exercised within the 150-character excerpt.
+const longCardText = 'Зарегистрироваться. '.repeat(24).trim();
+
 async function expectSixLines(title) {
   const lines = await title.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
   expect(lines).toBeCloseTo(6, 1);
@@ -1167,7 +1209,7 @@ async function expectSixLines(title) {
 
 test('theme choice and icon survive reload without changing compact card geometry', async ({ page, fixture }) => {
   await page.emulateMedia({ colorScheme: 'light' });
-  fixture.store.reset({ reminders: [reminder({ reminder_text: 'Подготовить документы к встрече. '.repeat(18) })] });
+  fixture.store.reset({ reminders: [reminder({ reminder_text: longCardText })] });
   await openApp(page, fixture);
   const title = content(page).locator('.reminder-title');
   const lightCard = await card(page).boundingBox();
@@ -1193,7 +1235,6 @@ test('theme choice and icon survive reload without changing compact card geometr
 
 test('compact cards keep six lines and show the fourth delivery on a 390px phone', async ({ page, fixture }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const longText = 'Подготовить документы к встрече. '.repeat(18);
   fixture.store.reset({ timezone: 'UTC', reminders: [
     reminder({ id: 1, timezone_name: 'UTC', reminder_text: 'Забрать заказ' }),
     reminder({ id: 2, timezone_name: 'UTC', reminder_text: 'Полить цветы',
@@ -1202,7 +1243,7 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
       repeat_interval_minutes: 60, delete_after_two_days: true }),
     reminder({ id: 3, timezone_name: 'Europe/Moscow', reminder_text: 'Созвон с командой',
       schedule_type: 'every_week', period: 'каждую неделю', last_sent_at: '2035-05-13T07:00:00Z' }),
-    reminder({ id: 4, timezone_name: 'UTC', reminder_text: longText }),
+    reminder({ id: 4, timezone_name: 'UTC', reminder_text: longCardText }),
   ] });
   await openApp(page, fixture);
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат · UTC');
@@ -1213,7 +1254,7 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   await expectSixLines(content(page, 4).locator('.reminder-title'));
   await expect(content(page, 4).locator('.reminder-next-run')).toBeInViewport({ ratio: 1 });
   await content(page, 4).click();
-  await expect(page.locator('#reminder-text')).toHaveValue(longText);
+  await expect(page.locator('#reminder-text')).toHaveValue(longCardText);
 });
 
 test('cards without a scheduled delivery never show the original start as the next run', async ({ page, fixture }) => {

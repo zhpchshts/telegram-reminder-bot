@@ -298,8 +298,7 @@ h3 {
 
 .hero-subtitle,
 .muted,
-.field-hint,
-.modal-text {
+.field-hint {
   color: var(--muted);
 }
 
@@ -1398,8 +1397,20 @@ a:focus-visible,
 }
 
 .modal-text {
-  margin-bottom: 18px;
+  margin-bottom: 6px;
+  color: var(--text);
   overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.modal-excerpt {
+  display: -webkit-box;
+  margin-top: 12px;
+  overflow: hidden;
+  color: var(--muted);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
 }
 
 .modal-actions {

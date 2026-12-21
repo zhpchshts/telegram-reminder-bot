@@ -19,8 +19,8 @@ const DEFAULT_REMINDER_TEXT_MAX_LENGTH = 3900;
 const DEFAULT_WEATHER_REMINDER_TEXT_MAX_LENGTH = 600;
 const DEFAULT_WEATHER_LOCATION_MAX_LENGTH = 100;
 const DEFAULT_WEATHER_LOCATION_MAX_COUNT = 5;
-const DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH = 240;
-const ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH = 160;
+const DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH = 80;
+const CARD_EXCERPT_MAX_LENGTH = 150;
 const EDIT_CONFLICT_RECOVERED_MESSAGE =
   "Черновик сохранён, версия обновлена. Проверь предпросмотр и повтори сохранение.";
 
@@ -1288,12 +1288,13 @@ function parseUniqueWeatherLocations(value) {
 
 function buildTextExcerpt(value, maximumLength) {
   const text = String(value).replace(/\s+/g, " ").trim();
+  const characters = Array.from(text);
 
-  if (text.length <= maximumLength) {
+  if (characters.length <= maximumLength) {
     return text;
   }
 
-  return `${text.slice(0, Math.max(0, maximumLength - 1)).trimEnd()}…`;
+  return `${characters.slice(0, maximumLength - 1).join("").trimEnd()}…`;
 }
 
 function updateReminderKindFields() {
@@ -1544,7 +1545,13 @@ async function bootstrapApp() {
 
 function getChatDisplayTitle() {
   const chat = state.context?.chat;
-  return chat?.title || chat?.type || "Telegram chat";
+  if (chat?.title) return chat.title;
+  if (chat?.type === "private") return "Личный чат";
+  return isGroupChat() ? "Группа" : "Чат Telegram";
+}
+
+function isGroupChat() {
+  return ["group", "supergroup"].includes(state.context?.chat?.type);
 }
 
 function renderContext() {
@@ -1839,11 +1846,8 @@ function createReminderCard(reminder) {
     openReminderEditor(reminder, "card"),
   );
 
-  const title = createTextElement(
-    "span",
-    "reminder-title",
-    reminder.reminder_text,
-  );
+  const excerpt = buildTextExcerpt(reminder.reminder_text, CARD_EXCERPT_MAX_LENGTH);
+  const title = createTextElement("span", "reminder-title", excerpt);
 
   const nextRun = document.createElement("span");
   nextRun.className = "reminder-next-run";
@@ -1877,10 +1881,7 @@ function createReminderCard(reminder) {
 
   contentButton.setAttribute(
     "aria-label",
-    `Изменить напоминание: ${buildTextExcerpt(
-      reminder.reminder_text,
-      ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH,
-    )}. ${nextRun.textContent}`,
+    `Изменить напоминание: ${excerpt}. ${nextRun.textContent}`,
   );
   contentButton.append(title, nextRun);
   if (reminder.next_run_notice) {
@@ -1936,10 +1937,7 @@ function createReminderCard(reminder) {
   menuButton.dataset.reminderMenuId = String(reminder.id);
   menuButton.setAttribute(
     "aria-label",
-    `Действия с напоминанием: ${buildTextExcerpt(
-      reminder.reminder_text,
-      ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH,
-    )}`,
+    `Действия с напоминанием: ${excerpt}`,
   );
   menuButton.setAttribute("aria-expanded", "false");
   menuButton.setAttribute("aria-controls", actionBlockId);
@@ -1950,10 +1948,7 @@ function createReminderCard(reminder) {
   actionBlock.setAttribute("role", "group");
   actionBlock.setAttribute(
     "aria-label",
-    `Действия с напоминанием: ${buildTextExcerpt(
-      reminder.reminder_text,
-      ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH,
-    )}`,
+    `Действия с напоминанием: ${excerpt}`,
   );
   actionBlock.hidden = true;
 
@@ -2712,20 +2707,26 @@ function showDeleteConfirmation(reminder, invoker) {
     const title = createTextElement("h2", "", "Удалить напоминание?");
     title.id = "delete-confirmation-title";
 
-    const text = createTextElement(
-      "p",
-      "modal-text",
-      buildTextExcerpt(
-        reminder.reminder_text,
-        DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH,
+    const consequences = [];
+    if (isGroupChat()) consequences.push("Напоминание удалится у всех в чате.");
+    if (reminder.schedule_type !== "once" || reminder.requires_completion) {
+      consequences.push("Все повторы прекратятся.");
+    }
+    consequences.push("Отменить удаление нельзя.");
+    const text = createTextElement("p", "modal-text", consequences.join(" "));
+    text.id = "delete-confirmation-description";
+    text.append(
+      createTextElement(
+        "span",
+        "modal-excerpt",
+        buildTextExcerpt(reminder.reminder_text, DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH),
       ),
     );
-    text.id = "delete-confirmation-description";
 
     const actions = document.createElement("div");
     actions.className = "modal-actions";
 
-    const cancelButton = createButton("secondary-button", "Отменить", () =>
+    const cancelButton = createButton("secondary-button", "Отмена", () =>
       close(false),
     );
     const confirmButton = createButton("danger-button", "Удалить", () =>

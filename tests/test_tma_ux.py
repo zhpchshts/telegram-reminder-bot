@@ -75,8 +75,8 @@ def test_tma_preview_and_long_text_ui_are_accessible() -> None:
     assert 'role="status"' in html
     assert 'aria-live="polite"' in html
     assert "buildTextExcerpt" in javascript
-    assert "DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH" in javascript
-    assert "ACCESSIBLE_REMINDER_EXCERPT_MAX_LENGTH" in javascript
+    assert "DELETE_CONFIRMATION_EXCERPT_MAX_LENGTH = 80" in javascript
+    assert "CARD_EXCERPT_MAX_LENGTH = 150" in javascript
     assert "100dvh" in styles
     assert "overflow-y: auto" in styles
     assert "position: sticky" in styles

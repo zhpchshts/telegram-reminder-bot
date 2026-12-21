@@ -260,11 +260,11 @@ def build_reminder_message(reminder_text: str, reminder_kind: str) -> str:
     try:
         return build_weather_report(reminder_text)
     except ValueError as error:
-        return f"Не смог подготовить прогноз погоды.\n{error}"
+        return f"Не удалось подготовить прогноз погоды.\n{error}"
     except WeatherServiceError as error:
         if error.retryable:
             raise
-        return f"Не смог получить прогноз погоды.\n{error}"
+        return f"Не удалось получить прогноз погоды.\n{error}"
 
 
 async def prefetch_weather_reports() -> None:

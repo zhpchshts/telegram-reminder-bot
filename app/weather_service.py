@@ -26,6 +26,7 @@ GEOCODING_API_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_API_URL = "https://api.open-meteo.com/v1/forecast"
 
 OPEN_METEO_ATTRIBUTION = "Данные Open-Meteo"
+LOCATION_UNAVAILABLE = "Не удалось определить местоположение."
 WEATHER_REQUEST_TIMEOUT_SECONDS = 4
 WEATHER_REQUEST_ATTEMPTS = 3
 WEATHER_REQUEST_RETRY_DELAYS_SECONDS = (1, 2)
@@ -109,10 +110,12 @@ class WeatherServiceError(Exception):
         self,
         message: str,
         *,
+        user_message: str = "Прогноз временно недоступен.",
         retryable: bool = False,
         retry_after_seconds: int | None = None,
     ) -> None:
         super().__init__(message)
+        self.user_message = user_message
         self.retryable = retryable
         self.retry_after_seconds = retry_after_seconds
 
@@ -155,7 +158,7 @@ def parse_weather_locations(raw_locations: str) -> list[str]:
         seen_locations.add(normalized_location)
 
     if not unique_locations:
-        raise ValueError("weather_locations are required.")
+        raise ValueError("Укажи хотя бы один населённый пункт.")
 
     if len(unique_locations) > MAX_WEATHER_LOCATIONS:
         raise ValueError(
@@ -201,7 +204,7 @@ def build_weather_report(
 
             location_errors.append(error)
             location_blocks.append(
-                f"⚠️ <b>{escape_html(location_name)}</b>\n{escape_html(str(error))}"
+                f"⚠️ <b>{escape_html(location_name)}</b>\n{escape_html(error.user_message)}"
             )
 
     if (
@@ -261,17 +264,22 @@ def find_location(
     if not isinstance(results, list):
         raise WeatherServiceError(
             "Не смог прочитать данные населённого пункта.",
+            user_message=LOCATION_UNAVAILABLE,
             retryable=True,
         )
 
     if not results:
-        raise WeatherServiceError("Не нашёл населённый пункт.")
+        raise WeatherServiceError(
+            "Не нашёл населённый пункт.",
+            user_message="Не удалось найти населённый пункт. Проверь написание названия.",
+        )
 
     location = results[0]
 
     if not isinstance(location, dict):
         raise WeatherServiceError(
             "Не смог прочитать данные населённого пункта.",
+            user_message=LOCATION_UNAVAILABLE,
             retryable=True,
         )
 
@@ -289,6 +297,7 @@ def normalize_location_coordinates(location: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError, OverflowError) as error:
         raise WeatherServiceError(
             "Не смог прочитать координаты населённого пункта.",
+            user_message=LOCATION_UNAVAILABLE,
             retryable=True,
         ) from error
 
@@ -596,17 +605,12 @@ def format_location_forecast(
         daily,
         first_period_start,
     )
-    daily_temperature_label = format_daily_temperature_label(
-        current_time,
-        first_period_start,
-    )
     current_temperature = format_temperature(current.get("temperature_2m"))
-    max_temperature = format_temperature(
-        value_at(
-            daily.get("temperature_2m_max"),
-            daily_forecast_index,
-        )
-    )
+    max_temperature = value_at(daily.get("temperature_2m_max"), daily_forecast_index)
+    maximum = ""
+    if max_temperature is not None:
+        label = format_daily_temperature_label(current_time, first_period_start)
+        maximum = f" {label} — {format_temperature(max_temperature)}."
     current_weather_code = current.get("weather_code")
     current_weather = format_weather_code(current_weather_code)
     weather_emoji = format_weather_emoji(current_weather_code)
@@ -614,8 +618,7 @@ def format_location_forecast(
     return "\n".join(
         [
             f"{weather_emoji} <b>{format_location_name(location)}</b>",
-            f"Сейчас {current_temperature}, {current_weather}. "
-            f"{daily_temperature_label.capitalize()} до {max_temperature}.",
+            f"Сейчас {current_temperature}, {current_weather}.{maximum}",
             format_precipitation_line(hourly, current_time),
         ]
     )
@@ -764,6 +767,7 @@ def get_daily_forecast_index(
     if not isinstance(raw_dates, list):
         raise WeatherServiceError(
             "Не смог найти прогноз на нужную дату.",
+            user_message="Прогноз на эту дату пока недоступен.",
             retryable=True,
         )
 
@@ -774,6 +778,7 @@ def get_daily_forecast_index(
 
     raise WeatherServiceError(
         "Не смог найти прогноз на нужную дату.",
+        user_message="Прогноз на эту дату пока недоступен.",
         retryable=True,
     )
 
@@ -783,9 +788,9 @@ def format_daily_temperature_label(
     daily_forecast_time: datetime,
 ) -> str:
     if daily_forecast_time.date() > current_time.date():
-        return "завтра днём"
+        return "Максимум завтра"
 
-    return "днём"
+    return "Максимум сегодня"
 
 
 def value_at(value: object, index: int) -> object:
@@ -837,9 +842,9 @@ def format_precipitation_line(hourly: dict[str, Any], current_time: datetime) ->
         if probability is None:
             parts.append(f"{period_name} — нет данных")
         else:
-            parts.append(f"{period_name} — до {round(probability)}%")
+            parts.append(f"{period_name} до {round(probability)}%")
 
-    return f"Осадки: {', '.join(parts)}."
+    return f"Вероятность осадков {', '.join(parts)}."
 
 
 def get_period_precipitation_probability(

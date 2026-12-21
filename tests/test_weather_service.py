@@ -327,16 +327,21 @@ def test_find_location_uses_network_when_derived_cache_is_unavailable(
 
 
 @pytest.mark.parametrize(
-    ("results", "expected_retryable"),
+    ("results", "expected_retryable", "expected_message"),
     [
-        ([], False),
-        ("unexpected payload", True),
+        (
+            [],
+            False,
+            "Не удалось найти населённый пункт. Проверь написание названия.",
+        ),
+        ("unexpected payload", True, "Не удалось определить местоположение."),
     ],
 )
 def test_find_location_types_permanent_and_transient_errors(
     monkeypatch,
     results: object,
     expected_retryable: bool,
+    expected_message: str,
 ) -> None:
     monkeypatch.setattr(
         weather_service,
@@ -353,6 +358,7 @@ def test_find_location_types_permanent_and_transient_errors(
         weather_service.find_location("Неизвестный город")
 
     assert captured.value.retryable is expected_retryable
+    assert captured.value.user_message == expected_message
 
 
 def test_fetch_json_wraps_invalid_utf8_response(monkeypatch) -> None:
@@ -431,7 +437,7 @@ def test_format_precipitation_line_uses_maximum_probability_in_each_period() -> 
         datetime(2026, 7, 7, 15, 15),
     )
 
-    assert result == "Осадки: вечером — до 70%, ночью — до 90%."
+    assert result == "Вероятность осадков вечером до 70%, ночью до 90%."
 
 
 def test_format_precipitation_line_ignores_passed_hours() -> None:
@@ -452,7 +458,7 @@ def test_format_precipitation_line_ignores_passed_hours() -> None:
         datetime(2026, 7, 7, 2, 30),
     )
 
-    assert result == "Осадки: ночью — до 70%, утром — до 40%."
+    assert result == "Вероятность осадков ночью до 70%, утром до 40%."
 
 
 @pytest.mark.parametrize(
@@ -469,7 +475,13 @@ def test_format_temperature_emphasizes_only_available_values(value, expected) ->
     assert weather_service.format_temperature(value) == expected
 
 
-def test_format_location_forecast_includes_two_precipitation_periods() -> None:
+@pytest.mark.parametrize(
+    ("max_temperature", "maximum"),
+    [(24.2, " Максимум сегодня — <b>+24 °C</b>."), (None, "")],
+)
+def test_format_location_forecast_includes_two_precipitation_periods(
+    max_temperature, maximum
+) -> None:
     result = weather_service.format_location_forecast(
         {
             "name": "Екатеринбург",
@@ -483,7 +495,7 @@ def test_format_location_forecast_includes_two_precipitation_periods() -> None:
             },
             "daily": {
                 "time": ["2026-07-07"],
-                "temperature_2m_max": [24.2],
+                "temperature_2m_max": [max_temperature],
                 "weather_code": [61],
             },
             "hourly": {
@@ -500,8 +512,8 @@ def test_format_location_forecast_includes_two_precipitation_periods() -> None:
 
     assert result == (
         "🌧 <b>Екатеринбург · Свердловская область</b>\n"
-        "Сейчас <b>+18 °C</b>, слабый дождь. Днём до <b>+24 °C</b>.\n"
-        "Осадки: днём — до 80%, вечером — до 60%."
+        f"Сейчас <b>+18 °C</b>, слабый дождь.{maximum}\n"
+        "Вероятность осадков днём до 80%, вечером до 60%."
     )
 
 
@@ -533,7 +545,10 @@ def test_format_location_forecast_describes_current_not_daily_weather(
     )
 
     assert result.startswith(f"🌧 <b>{escaped_name}</b>\n")
-    assert "Сейчас <b>+17 °C</b>, слабый дождь. Днём до <b>+21 °C</b>." in result
+    assert (
+        "Сейчас <b>+17 °C</b>, слабый дождь. Максимум сегодня — <b>+21 °C</b>."
+        in result
+    )
     assert "ясно" not in result
 
 
@@ -648,9 +663,9 @@ def test_build_weather_report_keeps_partial_success_for_malformed_payload(
     result = weather_service.build_weather_report("Сломанный;Исправный")
 
     assert result.count("<b>Прогноз погоды</b>") == 1
-    assert "⚠️ <b>Сломанный</b>" in result
+    assert "⚠️ <b>Сломанный</b>\nПрогноз временно недоступен." in result
     assert (
-        "☀️ <b>Исправный</b>\nСейчас <b>+18 °C</b>, ясно. Днём до <b>+24 °C</b>."
+        "☀️ <b>Исправный</b>\nСейчас <b>+18 °C</b>, ясно. Максимум сегодня — <b>+24 °C</b>."
         in result
     )
     assert result.count(weather_service.OPEN_METEO_ATTRIBUTION) == 1
@@ -688,7 +703,7 @@ def test_format_location_forecast_uses_target_time_for_periods() -> None:
         target_time_utc=datetime(2026, 7, 7, 4, 0, tzinfo=timezone.utc),
     )
 
-    assert result.endswith("Осадки: днём — до 80%, вечером — до 60%.")
+    assert result.endswith("Вероятность осадков днём до 80%, вечером до 60%.")
 
 
 def test_get_daily_forecast_index_selects_target_date() -> None:
@@ -713,6 +728,7 @@ def test_get_daily_forecast_index_rejects_missing_target_date() -> None:
         )
 
     assert captured.value.retryable is True
+    assert captured.value.user_message == "Прогноз на эту дату пока недоступен."
 
 
 @pytest.mark.parametrize(
@@ -728,36 +744,36 @@ def test_get_daily_forecast_index_rejects_missing_target_date() -> None:
             "Asia/Yekaterinburg",
             "2026-07-07T15:59:59+00:00",
             "2026-07-07T20:56",
-            "Днём до <b>+24 °C</b>.",
-            "Осадки: вечером — до 55%, ночью — до 70%.",
+            "Максимум сегодня — <b>+24 °C</b>.",
+            "Вероятность осадков вечером до 55%, ночью до 70%.",
         ),
         (
             "Asia/Yekaterinburg",
             "2026-07-07T16:00:00+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до <b>+20 °C</b>.",
-            "Осадки: ночью — до 70%, утром — до 40%.",
+            "Максимум завтра — <b>+20 °C</b>.",
+            "Вероятность осадков ночью до 70%, утром до 40%.",
         ),
         (
             "Asia/Yekaterinburg",
             "2026-07-07T16:00:01+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до <b>+20 °C</b>.",
-            "Осадки: ночью — до 70%, утром — до 40%.",
+            "Максимум завтра — <b>+20 °C</b>.",
+            "Вероятность осадков ночью до 70%, утром до 40%.",
         ),
         (
             "Europe/Moscow",
             "2026-07-07T16:00:00+00:00",
             "2026-07-07T18:56",
-            "Днём до <b>+24 °C</b>.",
-            "Осадки: вечером — до 99%, ночью — до 70%.",
+            "Максимум сегодня — <b>+24 °C</b>.",
+            "Вероятность осадков вечером до 99%, ночью до 70%.",
         ),
         (
             "Europe/Moscow",
             "2026-07-07T18:00:00+00:00",
             "2026-07-07T20:56",
-            "Завтра днём до <b>+20 °C</b>.",
-            "Осадки: ночью — до 70%, утром — до 40%.",
+            "Максимум завтра — <b>+20 °C</b>.",
+            "Вероятность осадков ночью до 70%, утром до 40%.",
         ),
     ],
     ids=["ekb-before-21", "ekb-at-21", "ekb-after-21", "moscow-at-19", "moscow-at-21"],

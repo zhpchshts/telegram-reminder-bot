@@ -3381,7 +3381,7 @@ def test_build_reminder_message_returns_readable_weather_validation_error(
             reminder_text="",
             reminder_kind=REMINDER_KIND_WEATHER,
         )
-        == "Не смог подготовить прогноз погоды.\n"
+        == "Не удалось подготовить прогноз погоды.\n"
         "weather_locations are required."
     )
 
@@ -3405,7 +3405,7 @@ def test_build_reminder_message_returns_readable_weather_service_error(
             reminder_text="Екатеринбург",
             reminder_kind=REMINDER_KIND_WEATHER,
         )
-        == "Не смог получить прогноз погоды.\n"
+        == "Не удалось получить прогноз погоды.\n"
         "Погодный сервис временно недоступен."
     )
 
@@ -4219,7 +4219,7 @@ def test_weather_error_message_is_enqueued_when_telegram_accepts_it(
         )
     )
 
-    assert "Не смог получить прогноз погоды" in bot.messages[0]["text"]
+    assert "Не удалось получить прогноз погоды" in bot.messages[0]["text"]
     assert queued_messages[0]["message_id"] == 1
 
 

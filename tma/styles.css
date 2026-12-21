@@ -553,7 +553,7 @@ h3 {
 
 .start-at-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(4.5em, 0.6fr);
+  grid-template-columns: minmax(0, 1fr) minmax(5em, 0.6fr);
   gap: 8px;
   align-items: end;
 }
@@ -1521,7 +1521,8 @@ a:focus-visible,
 }
 
 @container (max-width: 322px) {
-  #schedule-type {
+  #schedule-type,
+  #yearly-date-field select {
     padding-inline: 8px 28px;
     background-position: calc(100% - 6px) 50%;
   }

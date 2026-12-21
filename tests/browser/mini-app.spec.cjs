@@ -175,6 +175,7 @@ for (const kind of ['text', 'weather']) {
       await openApp(page, fixture);
       await expect(content(page)).toContainText(originalText);
       await expect(card(page).locator('.reminder-auto-delete')).toHaveCount(autoDelete ? 1 : 0);
+      if (autoDelete) await expect(content(page).locator('.reminder-auto-delete')).toHaveText('Автоудаление через 2 дня');
       await content(page).click();
       const toggle = page.locator('#delete-after-two-days');
       await expect(toggle).toBeChecked({ checked: autoDelete });
@@ -212,7 +213,8 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
   await expect(card(page)).toContainText('Каждые 30 минут до выполнения');
-  await expect(card(page)).toContainText('Удалить через 2 дня после отметки');
+  await expect(card(page)).toContainText('Автоудаление через 2 дня после отметки');
+  await expectIcon(content(page), 'repeat');
   expect(fixture.store.reminders[0]).toMatchObject({ requires_completion: true, repeat_interval_minutes: 30 });
   await createDraft(page);
   await page.locator('#requires-completion').check();
@@ -226,6 +228,7 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#preview')).not.toContainText('до выполнения');
   await page.locator('#save-button').click();
   await expect(card(page, 2)).toContainText('Прогноз погоды');
+  await expectIcon(content(page, 2), 'weather');
   expect(fixture.store.reminders[1]).toMatchObject({ reminder_kind: 'weather', requires_completion: false, repeat_interval_minutes: null });
 });
 
@@ -1203,11 +1206,11 @@ test('320px cards fit both dates on one line each and keep both years', async ({
   await openApp(page, fixture);
   const next = content(page).locator('.reminder-next-run');
   const last = content(page).locator('.reminder-last-sent');
-  await expect(next).toHaveText(/Напомню в\s+10:00\s+·\s+15 сент\. 2027 г\./);
-  await expect(last).toHaveText('Отправлено: 12 сент. 2026 г., 12:00');
+  await expect(next).toHaveText('10:00 · 15 сентября 2027');
+  await expect(last).toHaveText('Отправлено в 12:00 · 12 сентября 2026');
   for (const row of [next, last]) {
     const fits = await row.evaluate(el => {
-      // The label, time and date use different font sizes but must share a line.
+      // Check that every visible part of the row shares a line.
       const range = document.createRange();
       range.selectNodeContents(el);
       const boxes = [...range.getClientRects()].filter(rect => rect.width && rect.height);
@@ -1249,7 +1252,7 @@ test('header icons keep full-size targets in one row on narrow screens', async (
     expect(titleEnd).toBeLessThanOrEqual(left.x);
     expect((await card(page).boundingBox()).y).toBeLessThanOrEqual(firstCardTop);
   }
-  await expect(content(page).locator('.delivery-label svg')).toBeHidden();
+  await expectIcon(content(page), 'clock');
   await expect(content(page).locator('.delivery-time')).toBeVisible();
 });
 
@@ -1463,9 +1466,17 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   await openApp(page, fixture);
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат · UTC');
   const first = content(page).locator('.reminder-next-run');
-  await expect(first).toHaveText(/Напомню в\s+07:00\s+·\s+20 мая 2035/);
+  await expect(first).toHaveText('07:00 · 20 мая 2035');
   await expect(first).not.toContainText('UTC');
-  await expect(content(page, 2)).toContainText('Каждый час до выполнения');
+  const second = content(page, 2);
+  await expect(second.locator(':scope > *')).toHaveText([
+    'Полить цветы', '07:00 · 20 мая 2035', 'Каждые 3 дн.', 'Каждый час до выполнения',
+    'Отправлено в 07:00 · 17 мая 2035', 'Автоудаление через 2 дня после отметки',
+  ]);
+  for (const date of [second.locator('.reminder-next-run time'), second.locator('.reminder-last-sent time')]) {
+    await expect(date).toHaveCSS('font-size', '14px');
+    await expect(date).toHaveCSS('font-weight', '500');
+  }
   await expect(content(page, 3).locator('.reminder-next-run')).toHaveText(/10:00.*Europe\/Moscow/);
   await expectSixLines(content(page, 4).locator('.reminder-title'));
   await expect(content(page, 4).locator('.reminder-next-run')).toBeInViewport({ ratio: 1 });
@@ -1482,6 +1493,7 @@ test('cards without a scheduled delivery never show the original start as the ne
   await expect(page.locator('#chat-title')).toHaveText('Тестовый чат');
   await expect(content(page, 1).locator('.reminder-next-run')).toHaveText('Следующее напоминание не запланировано');
   await expect(content(page, 2).locator('.reminder-next-run')).toHaveText('Ожидает выполнения');
+  await expectIcon(content(page, 2), 'wait');
   await content(page, 2).click();
   await expect(page.locator('#completion-edit-hint')).toBeVisible();
   await page.locator('#form-back-button').click();
@@ -1580,20 +1592,21 @@ test.describe('reminder timezone is independent of browser and chat timezone', (
       reminder({ id: 5, timezone_name: 'UTC' }),
     ] });
     await openApp(page, fixture);
-    await expect(content(page, 1)).toHaveAccessibleDescription('Отправлено: сегодня в 00:02 · Europe/Berlin');
-    await expect(content(page, 2)).toHaveAccessibleDescription('Отправлено: вчера в 23:55 · Europe/Berlin');
-    await expect(content(page, 3)).toHaveAccessibleDescription(/Отправлено: 28 мар\. 2026 г\., 23:55 · Europe\/Berlin/);
+    await expect(content(page, 1)).toHaveAccessibleDescription('Отправлено в 00:02 · 30 марта 2026 · Europe/Berlin');
+    await expect(content(page, 2)).toHaveAccessibleDescription('Отправлено в 23:55 · 29 марта 2026 · Europe/Berlin');
+    await expect(content(page, 3)).toHaveAccessibleDescription('Отправлено в 23:55 · 28 марта 2026 · Europe/Berlin');
     for (const id of [4, 5]) {
       await expect(content(page, id)).not.toContainText('Отправлено');
     }
     fixture.store.reminders.find((item) => item.id === 4).last_sent_at = '2026-03-29T21:30:00Z';
     await page.locator('#reload-button').click();
-    await expect(content(page, 4).locator('.reminder-next-run + time')).toHaveText('Отправлено: сегодня в 21:30');
-    await expect(content(page, 4).locator('time + .reminder-period')).toBeVisible();
+    await expect(content(page, 4).locator('.reminder-next-run + .reminder-period')).toBeVisible();
+    await expect(content(page, 4).locator('.reminder-period + .reminder-last-sent')).toHaveText('Отправлено в 21:30 · 29 марта 2026');
+    await expect(content(page, 4).locator('.reminder-last-sent time')).toHaveAttribute('datetime', '2026-03-29T21:30:00Z');
     await content(page, 4).click();
     await page.locator('#reminder-text').fill('Уточнить текст');
     await page.locator('#save-button').click();
-    await expect(content(page, 4)).toHaveAccessibleDescription('Отправлено: сегодня в 21:30');
+    await expect(content(page, 4)).toHaveAccessibleDescription('Отправлено в 21:30 · 29 марта 2026');
   });
 
   for (const [timezone, offset] of [
@@ -1831,7 +1844,7 @@ for (const theme of ['light', 'dark']) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expectReadableContrast(page.locator('#list-screen .eyebrow'));
     await expectReadableContrast(page.locator('#chat-title'));
-    await expectReadableContrast(content(page).locator('.delivery-label'));
+    await expectReadableContrast(content(page).locator('.delivery-time'));
     await expectReadableContrast(content(page).locator('.reminder-period'));
 
     await page.locator('#settings-button').click();

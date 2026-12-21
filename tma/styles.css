@@ -1059,8 +1059,7 @@ a:focus-visible,
   align-items: center;
 }
 
-.preview-chip,
-.reminder-chip {
+.preview-chip {
   display: inline-flex;
   width: fit-content;
   max-width: 100%;
@@ -1070,16 +1069,6 @@ a:focus-visible,
   padding: 5px 9px;
   font-size: 13px;
   overflow-wrap: anywhere;
-}
-
-.reminder-chip {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-weight: 580;
-  text-wrap: balance;
-}
-
-.preview-chip {
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border);
   color: var(--muted);
@@ -1109,8 +1098,7 @@ a:focus-visible,
 .reminder-card {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   padding: 0;
   border: 1px solid var(--border);
@@ -1119,18 +1107,26 @@ a:focus-visible,
   overflow: visible;
 }
 
+/* Reserve space for the menu beside the title only. */
+.reminder-content-button,
+.reminder-actions-wrapper {
+  grid-area: 1 / 1;
+}
+
 .reminder-content-button {
   display: grid;
   min-width: 0;
-  gap: 5px;
-  padding: 12px 8px 12px 15px;
+  padding: 13px 15px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text);
   cursor: pointer;
   font: inherit;
+  font-size: 14px;
+  line-height: 20px;
   text-align: left;
+  overflow-wrap: anywhere;
 }
 
 @media (hover: hover) {
@@ -1150,29 +1146,90 @@ a:focus-visible,
 .reminder-title {
   display: -webkit-box;
   min-width: 0;
+  margin: 0 32px 7px 0;
   overflow: hidden;
   font-size: 16px;
   font-weight: 625;
   letter-spacing: -0.005em;
   line-height: 1.32;
-  overflow-wrap: anywhere;
+  text-wrap: balance;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
   line-clamp: 6;
 }
 
-.reminder-next-run,
+.reminder-next-run:has(.icon),
+.reminder-chip {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 7px;
+}
+
+.reminder-content-button .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.reminder-next-run .icon {
+  color: var(--accent);
+}
+
+.reminder-next-run {
+  font-weight: 600;
+}
+
+.reminder-content-button time {
+  display: inline-block;
+  max-width: 100%;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-next-run .delivery-timezone {
+  grid-column: 2;
+}
+
+.reminder-period {
+  margin: 2px 0 0 23px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.reminder-special-states,
+.reminder-content-button .schedule-notice {
+  margin-top: 5px;
+}
+
+.reminder-last-sent,
+.reminder-auto-delete {
+  margin-top: 10px;
+  color: var(--muted);
+}
+
+.reminder-auto-delete {
+  font-size: 13px;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.reminder-last-sent + .reminder-auto-delete {
+  margin-top: 2px;
+}
+
 .preview-next {
   color: var(--text);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 20px;
   overflow-wrap: anywhere;
+  scroll-margin-top: var(--app-safe-area-top);
 }
 
 .delivery-label {
   display: inline-block;
-  margin-right: 3px;
+  margin-right: 2px;
   color: var(--muted);
   font-weight: 400;
 }
@@ -1181,32 +1238,18 @@ a:focus-visible,
   display: inline-block;
   width: 16px;
   height: 16px;
-  margin-right: 7px;
+  margin-right: 5px;
   vertical-align: -3px;
   color: var(--accent);
 }
 
-.preview-next {
-  font-size: 13px;
-  scroll-margin-top: var(--app-safe-area-top);
-}
-
-.preview-next .delivery-label {
-  margin-right: 2px;
-}
-
-.preview-next .icon {
-  margin-right: 5px;
-}
-
-.delivery-time {
+strong.delivery-time {
   font-size: 16px;
   font-weight: 735;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.reminder-next-run time,
 .preview-next time {
   display: inline-block;
   max-width: 100%;
@@ -1235,28 +1278,10 @@ a:focus-visible,
   display: none;
 }
 
-.reminder-last-sent,
-.reminder-period,
-.reminder-auto-delete {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.reminder-last-sent {
-  overflow-wrap: anywhere;
-}
-
-.reminder-special-states {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
 .reminder-actions-wrapper {
   position: relative;
-  padding: 4px 4px 0 0;
+  justify-self: end;
+  padding: 2px 3px 0 0;
 }
 
 .reminder-menu-button {
@@ -1473,10 +1498,12 @@ a:focus-visible,
   }
 }
 
-/* Account for wider system fonts without reducing the time itself. */
-@container (max-width: 37ch) {
-  .reminder-next-run {
+/* Keep both timestamps the same size when the system font is wide. */
+@container (max-width: 32ch) {
+  .reminder-next-run,
+  .reminder-last-sent {
     font-size: 13px;
+    letter-spacing: -0.02em;
   }
 }
 
@@ -1486,25 +1513,8 @@ a:focus-visible,
     display: none;
   }
 
-  /* Reserve space for the menu beside the title only. */
-  .reminder-content-button,
-  .reminder-actions-wrapper {
-    grid-column: 1 / -1;
-    grid-row: 1;
-  }
-
-  .reminder-actions-wrapper {
-    justify-self: end;
-    padding-top: 0;
-  }
-
   .reminder-content-button {
-    padding: 12px 12px 8px;
-  }
-
-  .reminder-title {
-    min-height: 27px;
-    margin-inline-end: 40px;
+    padding-inline: 12px;
   }
 
   .hero,
@@ -1533,10 +1543,6 @@ a:focus-visible,
 
   .form.is-editing .form-actions > button {
     padding-inline: 5px;
-  }
-
-  .reminder-next-run .delivery-label {
-    margin-right: 0;
   }
 
   .brand-mark {

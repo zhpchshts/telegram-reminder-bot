@@ -1920,6 +1920,12 @@ function renderReminders() {
   }
 }
 
+function createReminderChip(icon, label) {
+  const chip = createTextElement("span", "reminder-chip", label);
+  chip.prepend(createIcon(icon));
+  return chip;
+}
+
 function createReminderCard(reminder) {
   const card = document.createElement("article");
   card.className = "reminder-card";
@@ -1939,36 +1945,26 @@ function createReminderCard(reminder) {
   const nextRun = document.createElement("span");
   nextRun.className = "reminder-next-run";
   const timezoneName = reminder.timezone_name || state.context?.timezone_name;
+  const showTimezone = shouldShowTimezoneSuffix(timezoneName);
+  let nextRunLabel = "";
   if (reminder.schedule_type === "once" && reminder.awaiting_completion) {
-    nextRun.textContent = "Ожидает выполнения";
+    nextRun.append(createIcon("wait"), "Ожидает выполнения");
   } else if (reminder.next_run_at) {
-    renderDeliveryTime(nextRun, "Напомню в", reminder.next_run_at, timezoneName);
+    nextRun.append(createIcon("clock"), createCardTime(reminder.next_run_at, timezoneName));
+    if (showTimezone) {
+      nextRun.append(
+        " ",
+        createTextElement("span", "delivery-timezone", timezoneName),
+      );
+    }
+    nextRunLabel = "Напомню в ";
   } else {
     nextRun.textContent = "Следующее напоминание не запланировано";
   }
 
-  const period = createTextElement(
-    "span",
-    "reminder-period",
-    reminder.period || "один раз",
-  );
-
-  const specialStates = document.createElement("span");
-  specialStates.className = "reminder-special-states";
-
-  if (reminder.reminder_kind === REMINDER_KIND_WEATHER) {
-    specialStates.append(createTextElement("span", "reminder-chip", "Прогноз погоды"));
-  }
-
-  if (reminder.requires_completion) {
-    specialStates.append(
-      createTextElement("span", "reminder-chip", getCompletionLabel(reminder)),
-    );
-  }
-
   contentButton.setAttribute(
     "aria-label",
-    `Изменить напоминание: ${excerpt}. ${nextRun.textContent}`,
+    `Изменить напоминание: ${excerpt}. ${nextRunLabel}${nextRun.textContent}`,
   );
   contentButton.append(title, nextRun);
   if (reminder.next_run_notice) {
@@ -1976,33 +1972,51 @@ function createReminderCard(reminder) {
       createTextElement("span", "schedule-notice", reminder.next_run_notice),
     );
   }
-  if (reminder.last_sent_at) {
-    const lastSent = createTextElement(
-      "time",
-      "reminder-last-sent",
-      `Отправлено: ${formatDateTimeWithConditionalTimezone(
-        reminder.last_sent_at,
-        timezoneName,
-        formatRecentDateTime,
-      )}`,
-    );
-    lastSent.dateTime = reminder.last_sent_at;
-    lastSent.id = `reminder-last-sent-${reminder.id}`;
-    contentButton.setAttribute("aria-describedby", lastSent.id);
-    contentButton.append(lastSent);
-  }
   if (reminder.schedule_type !== "once" || !reminder.requires_completion) {
-    contentButton.append(period);
+    const period = reminder.period || "один раз";
+    contentButton.append(
+      createTextElement(
+        "span",
+        "reminder-period",
+        period[0].toUpperCase() + period.slice(1),
+      ),
+    );
+  }
+
+  const specialStates = document.createElement("span");
+  specialStates.className = "reminder-special-states";
+  if (reminder.reminder_kind === REMINDER_KIND_WEATHER) {
+    specialStates.append(createReminderChip("weather", "Прогноз погоды"));
+  }
+  if (reminder.requires_completion) {
+    specialStates.append(createReminderChip("repeat", getCompletionLabel(reminder)));
   }
   if (specialStates.childElementCount) {
     contentButton.append(specialStates);
+  }
+
+  if (reminder.last_sent_at) {
+    const lastSent = createTextElement(
+      "span",
+      "reminder-last-sent",
+      "Отправлено в ",
+    );
+    lastSent.append(createCardTime(reminder.last_sent_at, timezoneName));
+    if (showTimezone) {
+      lastSent.append(` · ${timezoneName}`);
+    }
+    lastSent.id = `reminder-last-sent-${reminder.id}`;
+    contentButton.setAttribute("aria-describedby", lastSent.id);
+    contentButton.append(lastSent);
   }
   if (reminder.delete_after_two_days) {
     contentButton.append(
       createTextElement(
         "span",
         "reminder-auto-delete",
-        getAutoDeleteLabel(reminder),
+        reminder.requires_completion
+          ? "Автоудаление через 2 дня после отметки"
+          : "Автоудаление через 2 дня",
       ),
     );
   }
@@ -2992,18 +3006,31 @@ function renderDeliveryTime(element, label, value, timezoneName) {
   }
 }
 
-function formatDateTimeWithConditionalTimezone(
-  value,
-  timezoneName,
-  format = formatDateTime,
-) {
-  const formatted = format(value, timezoneName);
-
-  if (shouldShowTimezoneSuffix(timezoneName)) {
-    return `${formatted} · ${timezoneName}`;
+function createCardTime(value, timezoneName) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return document.createTextNode("некорректная дата");
   }
 
-  return formatted;
+  const parts = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: timezoneName || undefined,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).formatToParts(date);
+  const { hour, minute, day, month, year } = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value]),
+  );
+  const time = createTextElement(
+    "time",
+    "delivery-time",
+    `${hour}:${minute} · ${day} ${month} ${year}`,
+  );
+  time.dateTime = value;
+  return time;
 }
 
 function shouldShowTimezoneSuffix(timezoneName) {
@@ -3035,20 +3062,6 @@ function formatDateTime(value, timezoneName) {
   }
 
   return new Intl.DateTimeFormat("ru-RU", options).format(date);
-}
-
-function formatRecentDateTime(value, timezoneName) {
-  const [sentDay, time] = toDateTimeLocalValue(value, timezoneName).split("T");
-  const [today] = toDateTimeLocalValue(new Date(), timezoneName).split("T");
-  // Compare local calendar dates, including days shortened or extended by DST.
-  const daysAgo = (Date.parse(today) - Date.parse(sentDay)) / 86_400_000;
-  if (daysAgo === 0) {
-    return `сегодня в ${time}`;
-  }
-  if (daysAgo === 1) {
-    return `вчера в ${time}`;
-  }
-  return formatDateTime(value, timezoneName);
 }
 
 function toDateTimeLocalValue(value, timezoneName) {

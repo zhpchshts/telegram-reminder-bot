@@ -2,7 +2,16 @@ from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationInfo,
+    field_validator,
+)
+from pydantic_core import PydanticKnownError
 
 from app.constants import (
     COMPLETION_REMINDER_TEXT_MAX_LENGTH,
@@ -12,6 +21,7 @@ from app.constants import (
     MAX_INTERVAL_WEEKS,
     MAX_WEATHER_LOCATIONS,
     REMINDER_KIND_TEXT,
+    REMINDER_KIND_WEATHER,
     REMINDER_TEXT_MAX_LENGTH,
     SQLITE_INT64_MAX,
     WEATHER_LOCATION_MAX_LENGTH,
@@ -55,11 +65,11 @@ class StrictRequestModel(BaseModel):
 
 
 class ReminderCreateRequest(StrictRequestModel):
+    reminder_kind: Literal["text", "weather"] = REMINDER_KIND_TEXT
     reminder_text: str = Field(
         min_length=1,
-        max_length=REMINDER_TEXT_MAX_LENGTH,
+        max_length=max(REMINDER_TEXT_MAX_LENGTH, WEATHER_REMINDER_TEXT_MAX_LENGTH),
     )
-    reminder_kind: Literal["text", "weather"] = REMINDER_KIND_TEXT
     delete_after_two_days: StrictBool = False
     requires_completion: StrictBool = False
     repeat_interval_minutes: int | None = Field(default=None, strict=True, ge=1)
@@ -88,6 +98,18 @@ class ReminderCreateRequest(StrictRequestModel):
     day_of_week: Literal["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] | None = None
     month_week_number: int | None = Field(default=None, strict=True, ge=1, le=5)
     month_day: int | None = Field(default=None, strict=True, ge=0, le=31)
+
+    @field_validator("reminder_text", mode="before")
+    @classmethod
+    def validate_text_length(cls, value: object, info: ValidationInfo) -> object:
+        limit = (
+            WEATHER_REMINDER_TEXT_MAX_LENGTH
+            if info.data.get("reminder_kind") == REMINDER_KIND_WEATHER
+            else REMINDER_TEXT_MAX_LENGTH
+        )
+        if isinstance(value, str) and len(value) > limit:
+            raise PydanticKnownError("string_too_long", {"max_length": limit})
+        return value
 
 
 class ReminderUpdateRequest(ReminderCreateRequest):

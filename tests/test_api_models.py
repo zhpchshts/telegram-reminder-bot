@@ -259,14 +259,36 @@ def test_reminder_create_request_rejects_extra_fields() -> None:
         )
 
 
-def test_reminder_create_request_rejects_oversized_text() -> None:
-    with pytest.raises(ValidationError, match="at most 3900 characters"):
-        ReminderCreateRequest(
-            reminder_text="x" * 3901,
-            schedule_type="once",
-            start_at=datetime(2099, 6, 10, 12, 12),
-            timezone_name="Asia/Yekaterinburg",
-        )
+@pytest.mark.parametrize(
+    "request_model",
+    [ReminderCreateRequest, ReminderPreviewRequest, ReminderUpdateRequest],
+)
+@pytest.mark.parametrize(
+    ("options", "limit"),
+    [
+        ({}, 500),
+        ({"requires_completion": True, "repeat_interval_minutes": 60}, 500),
+        ({"reminder_kind": "weather"}, 600),
+    ],
+)
+def test_reminder_request_text_length_by_kind(request_model, options, limit) -> None:
+    values = {
+        "schedule_type": "once",
+        "start_at": datetime(2099, 6, 10, 12, 12),
+        "timezone_name": "Asia/Yekaterinburg",
+        **options,
+    }
+    if request_model is ReminderUpdateRequest:
+        values["expected_revision"] = 1
+    text = "🌷" * limit
+    assert request_model(reminder_text=text, **values).reminder_text == text
+    with pytest.raises(ValidationError, match=f"at most {limit} characters") as error:
+        request_model(reminder_text=text + "я", **values)
+
+    issue = error.value.errors()[0]
+    assert issue["loc"] == ("reminder_text",)
+    assert issue["type"] == "string_too_long"
+    assert issue["ctx"]["max_length"] == limit
 
 
 def test_build_created_reminder_response() -> None:
@@ -423,8 +445,8 @@ def test_build_reminder_form_options_response() -> None:
             CompletionRepeatIntervalOption(value=720, label="12 часов"),
             CompletionRepeatIntervalOption(value=1440, label="24 часа"),
         ],
-        completion_reminder_text_max_length=3900,
-        reminder_text_max_length=3900,
+        completion_reminder_text_max_length=500,
+        reminder_text_max_length=500,
         weather_reminder_text_max_length=600,
         weather_location_max_length=100,
         weather_location_max_count=5,

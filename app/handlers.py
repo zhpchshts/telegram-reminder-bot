@@ -13,7 +13,7 @@ from aiogram.types import (
     Update,
 )
 
-from app.constants import TIMEZONE_LOOKUP_URL, WEEKDAY_HELP
+from app.constants import REMINDER_TEXT_MAX_LENGTH, TIMEZONE_LOOKUP_URL, WEEKDAY_HELP
 from app.config import TMA_DIRECT_URL
 from app.formatting import format_datetime_ru
 from app.reminder_models import ReminderCreateData
@@ -35,6 +35,7 @@ from app.reminder_parsing import (
 from app.reminder_service import (
     ActiveReminderLimitError,
     ReminderSchedulingError,
+    ReminderTextTooLongError,
     build_active_reminders_list_messages_for_chat,
     build_created_reminder_messages,
     create_scheduled_reminder,
@@ -170,6 +171,11 @@ async def create_schedule_and_confirm(
         )
     except ActiveReminderLimitError as error:
         await message.answer(str(error))
+        return
+    except ReminderTextTooLongError:
+        await message.answer(
+            f"Сократи текст напоминания до {REMINDER_TEXT_MAX_LENGTH} символов."
+        )
         return
     except ReminderSchedulingError:
         await message.answer(

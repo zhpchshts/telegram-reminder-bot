@@ -70,6 +70,10 @@ class ReminderSchedulingError(RuntimeError):
     pass
 
 
+class ReminderTextTooLongError(ValueError):
+    pass
+
+
 class ReminderRevisionConflictError(RuntimeError):
     pass
 
@@ -143,10 +147,11 @@ def validate_reminder_create_data(data: ReminderCreateData) -> None:
         raise ValueError("reminder_text is required.")
 
     if (
-        not data.requires_completion
+        data.reminder_kind == REMINDER_KIND_TEXT
+        and not data.requires_completion
         and len(data.reminder_text) > REMINDER_TEXT_MAX_LENGTH
     ):
-        raise ValueError(
+        raise ReminderTextTooLongError(
             f"reminder_text must not exceed {REMINDER_TEXT_MAX_LENGTH} characters."
         )
 
@@ -164,7 +169,9 @@ def validate_reminder_create_data(data: ReminderCreateData) -> None:
         if data.repeat_interval_minutes not in VALID_COMPLETION_REPEAT_INTERVALS:
             raise ValueError("repeat_interval_minutes is invalid.")
         if len(data.reminder_text) > COMPLETION_REMINDER_TEXT_MAX_LENGTH:
-            raise ValueError("reminder_text is too long for a completion reminder.")
+            raise ReminderTextTooLongError(
+                "reminder_text is too long for a completion reminder."
+            )
 
     if data.schedule_type == "once":
         return

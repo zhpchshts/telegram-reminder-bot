@@ -816,7 +816,7 @@ def test_list_active_reminders_for_chat_returns_read_models(
         ),
         (
             ReminderCreateData(
-                reminder_text="x" * 3901,
+                reminder_text="x" * 501,
                 requires_completion=True,
                 repeat_interval_minutes=60,
                 schedule_type="once",
@@ -835,12 +835,13 @@ def test_validate_reminder_create_data_rejects_invalid_data(
         validate_reminder_create_data(data)
 
 
-def test_completion_text_at_backend_limit_is_valid() -> None:
+@pytest.mark.parametrize("requires_completion", [False, True])
+def test_reminder_text_at_backend_limit_is_valid(requires_completion: bool) -> None:
     validate_reminder_create_data(
         ReminderCreateData(
-            reminder_text="x" * 3900,
-            requires_completion=True,
-            repeat_interval_minutes=60,
+            reminder_text="я" * 500,
+            requires_completion=requires_completion,
+            repeat_interval_minutes=60 if requires_completion else None,
             schedule_type="once",
             start_at=datetime(2099, 6, 10, 12, 12),
             timezone_name="Asia/Yekaterinburg",
@@ -1429,15 +1430,29 @@ def test_delete_waits_for_same_reminder_mutation_lock(
 
 
 def test_validate_reminder_create_data_rejects_oversized_plain_text() -> None:
-    with pytest.raises(ValueError, match="must not exceed 3900"):
+    with pytest.raises(ValueError, match="must not exceed 500"):
         validate_reminder_create_data(
             ReminderCreateData(
-                reminder_text="x" * 3901,
+                reminder_text="x" * 501,
                 schedule_type="once",
                 start_at=datetime(2099, 6, 10, 12, 12),
                 timezone_name="Asia/Yekaterinburg",
             )
         )
+
+
+def test_weather_locations_keep_separate_text_limit() -> None:
+    locations = "; ".join(letter * 100 for letter in "АБВГД")
+    data = ReminderCreateData(
+        reminder_text=locations.ljust(600),
+        reminder_kind=REMINDER_KIND_WEATHER,
+        schedule_type="once",
+        start_at=datetime(2099, 6, 10, 12, 12),
+        timezone_name="Asia/Yekaterinburg",
+    )
+    validate_reminder_create_data(data)
+    with pytest.raises(ValueError, match="must not exceed 600"):
+        validate_reminder_create_data(replace(data, reminder_text=locations.ljust(601)))
 
 
 def test_validate_reminder_create_data_validates_weather_locations() -> None:

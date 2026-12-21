@@ -476,6 +476,19 @@ def test_create_command_answers_parse_error(
     ]
 
 
+def test_create_schedule_and_confirm_explains_text_limit() -> None:
+    message = FakeMessage("/remind")
+    data = ReminderCreateData(
+        reminder_text="я" * 501,
+        schedule_type="once",
+        start_at=make_datetime(2099, 6, 10),
+        timezone_name=TIMEZONE_NAME,
+    )
+    asyncio.run(handlers.create_schedule_and_confirm(message, BOT, data=data))
+
+    assert message.answers == [("Сократи текст напоминания до 500 символов.", {})]
+
+
 def test_create_schedule_and_confirm_sends_all_confirmation_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

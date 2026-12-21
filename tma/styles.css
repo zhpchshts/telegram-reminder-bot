@@ -1486,6 +1486,27 @@ a:focus-visible,
     display: none;
   }
 
+  /* Reserve space for the menu beside the title only. */
+  .reminder-content-button,
+  .reminder-actions-wrapper {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .reminder-actions-wrapper {
+    justify-self: end;
+    padding-top: 0;
+  }
+
+  .reminder-content-button {
+    padding: 12px 12px 8px;
+  }
+
+  .reminder-title {
+    min-height: 27px;
+    margin-inline-end: 40px;
+  }
+
   .hero,
   .hero-brand,
   .header-actions {
@@ -1500,16 +1521,17 @@ a:focus-visible,
 }
 
 @container (max-width: 322px) {
+  #schedule-type {
+    padding-inline: 8px 28px;
+    background-position: calc(100% - 6px) 50%;
+  }
+
   .preview-chip {
     padding-inline: 6px;
   }
 
   .form.is-editing .form-actions > button {
     padding-inline: 5px;
-  }
-
-  .reminder-content-button {
-    padding-inline: 12px 0;
   }
 
   .reminder-next-run .delivery-label {

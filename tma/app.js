@@ -1234,7 +1234,6 @@ function showPreview(preview) {
   );
   const kind = preview.reminder_kind || getReminderKind();
   appendReminderSchedule(elements.preview, preview, kind);
-  appendAutoDelete(elements.preview, preview);
   if (kind === REMINDER_KIND_WEATHER) {
     elements.preview.append(
       createTextElement("div", "field-hint", "Бот проверит названия при подготовке прогноза."),
@@ -1940,10 +1939,12 @@ function renderReminders() {
   }
 }
 
-function createReminderChip(icon, label) {
-  const chip = createTextElement("span", "reminder-chip", label);
-  chip.prepend(createIcon(icon));
-  return chip;
+function createReminderRow(className, icon, label) {
+  const row = createTextElement("span", `reminder-parameter ${className}`, label);
+  if (icon) {
+    row.prepend(createIcon(icon));
+  }
+  return row;
 }
 
 function appendCardDelivery(container, value, timezoneName) {
@@ -1965,36 +1966,28 @@ function appendReminderSchedule(container, reminder, kind = reminder.reminder_ki
   const isRecurring = reminder.schedule_type !== "once";
   if (isRecurring || !reminder.requires_completion) {
     const period = reminder.period || "один раз";
-    const periodLabel = createTextElement(
-      "span",
-      "reminder-period",
-      period[0].toUpperCase() + period.slice(1),
+    container.append(
+      createReminderRow(
+        "reminder-period",
+        isRecurring ? "repeat" : null,
+        period[0].toUpperCase() + period.slice(1),
+      ),
     );
-    if (isRecurring) {
-      periodLabel.prepend(createIcon("repeat"));
-    }
-    container.append(periodLabel);
   }
 
-  const specialStates = document.createElement("span");
-  specialStates.className = "reminder-special-states";
   if (kind === REMINDER_KIND_WEATHER) {
-    specialStates.append(createReminderChip("weather", "Прогноз погоды"));
+    container.append(createReminderRow("reminder-chip", "weather", "Прогноз погоды"));
   }
   if (reminder.requires_completion) {
-    specialStates.append(createReminderChip("check-square", getCompletionLabel(reminder)));
+    container.append(
+      createReminderRow("reminder-chip", "check-square", getCompletionLabel(reminder)),
+    );
   }
-  if (specialStates.childElementCount) {
-    container.append(specialStates);
-  }
-}
-
-function appendAutoDelete(container, reminder) {
   if (reminder.delete_after_two_days) {
     container.append(
-      createTextElement(
-        "span",
+      createReminderRow(
         "reminder-auto-delete",
+        "trash",
         reminder.requires_completion
           ? "Автоудаление через 2 дня после отметки"
           : "Автоудаление через 2 дня",
@@ -2053,7 +2046,6 @@ function createReminderCard(reminder) {
     contentButton.setAttribute("aria-describedby", lastSent.id);
     contentButton.append(lastSent);
   }
-  appendAutoDelete(contentButton, reminder);
 
   const actions = document.createElement("div");
   actions.className = "reminder-actions-wrapper";

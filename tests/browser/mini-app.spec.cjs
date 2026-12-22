@@ -43,6 +43,21 @@ async function expectIcon(container, name) {
   await expect(container.locator(`svg[aria-hidden="true"] use[href="#icon-${name}"]`)).toBeVisible();
 }
 
+async function expectUniformParameters(container) {
+  const color = await container.evaluate(el => getComputedStyle(el).color);
+  const time = container.locator('.reminder-next-run time');
+  const size = await time.evaluate(el => getComputedStyle(el).fontSize);
+  await expect(time).toHaveCSS('font-weight', '400');
+  await expect(time).toHaveCSS('color', color);
+  const rows = container.locator('.reminder-period, .reminder-chip, .reminder-auto-delete');
+  for (const row of await rows.all()) {
+    await expect(row).toHaveCSS('font-size', size);
+    await expect(row).toHaveCSS('font-weight', '400');
+    await expect(row).toHaveCSS('color', color);
+    await expect(row).toHaveCSS('margin-top', '4px');
+  }
+}
+
 async function createDraft(page, text = 'Купить тестовый чай') {
   await page.locator('#create-reminder-button').click();
   await page.locator('#reminder-text').fill(text);
@@ -217,6 +232,8 @@ test('weather and completion options are exclusive and preview matches saved pay
     'Каждые 30 минут до выполнения', 'Автоудаление через 2 дня после отметки',
   ]);
   await expectIcon(page.locator('#preview .reminder-chip'), 'check-square');
+  await expectIcon(page.locator('#preview .reminder-auto-delete'), 'trash');
+  await expectUniformParameters(page.locator('#preview'));
   await expect(page.locator('#preview use[href="#icon-repeat"]')).toHaveCount(0);
   await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
@@ -236,6 +253,7 @@ test('weather and completion options are exclusive and preview matches saved pay
     'Один раз', 'Прогноз погоды', 'Бот проверит названия при подготовке прогноза.',
   ]);
   await expectIcon(page.locator('#preview'), 'weather');
+  await expectUniformParameters(page.locator('#preview'));
   await expect(page.locator('#preview .reminder-period svg')).toHaveCount(0);
   await expect(page.locator('#preview')).not.toContainText('до выполнения');
   await page.locator('#save-button').click();
@@ -1227,6 +1245,9 @@ test('320px cards fit both dates on one line each and keep both years', async ({
   const last = content(page).locator('.reminder-last-sent');
   await expect(next).toHaveText('10:00 · 15 сентября 2027');
   await expect(last).toHaveText('Отправлено в 12:00 · 12 сентября 2026');
+  await expectUniformParameters(content(page));
+  const nextSize = await next.locator('time').evaluate(el => getComputedStyle(el).fontSize);
+  await expect(last.locator('time')).toHaveCSS('font-size', nextSize);
   for (const row of [next, last]) {
     const fits = await row.evaluate(el => {
       // Check that every visible part of the row shares a line.
@@ -1590,13 +1611,17 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   const second = content(page, 2);
   await expectIcon(second.locator('.reminder-period'), 'repeat');
   await expectIcon(second.locator('.reminder-chip'), 'check-square');
+  await expectIcon(second.locator('.reminder-auto-delete'), 'trash');
+  await expectUniformParameters(second);
+  const muted = await second.locator('.reminder-auto-delete .icon').evaluate(el => getComputedStyle(el).color);
+  await expect(second.locator('.reminder-last-sent')).toHaveCSS('color', muted);
   await expect(second.locator(':scope > *')).toHaveText([
     'Полить цветы', '07:00 · 20 мая 2035', 'Каждые 3 дн.', 'Каждый час до выполнения',
-    'Отправлено в 07:00 · 17 мая 2035', 'Автоудаление через 2 дня после отметки',
+    'Автоудаление через 2 дня после отметки', 'Отправлено в 07:00 · 17 мая 2035',
   ]);
   for (const date of [second.locator('.reminder-next-run time'), second.locator('.reminder-last-sent time')]) {
     await expect(date).toHaveCSS('font-size', '14px');
-    await expect(date).toHaveCSS('font-weight', '500');
+    await expect(date).toHaveCSS('font-weight', '400');
   }
   await expect(content(page, 3).locator('.reminder-next-run')).toHaveText(/10:00.*Europe\/Moscow/);
   await expectSixLines(content(page, 4).locator('.reminder-title'));
@@ -1649,7 +1674,7 @@ test('short preview and both actions fit the 390px screen without scrolling', as
     'Первое напоминание', 'Забрать заказ из пункта выдачи', '12:00 · 20 мая 2035', 'Один раз',
   ]);
   await expect(result.locator('.preview-next time')).toHaveCSS('font-size', '14px');
-  await expect(result.locator('.preview-next time')).toHaveCSS('font-weight', '500');
+  await expect(result.locator('.preview-next time')).toHaveCSS('font-weight', '400');
   await expect(result).not.toContainText('Обычное');
   await expect(result.locator('.preview-chip, .reminder-menu-button, .reminder-last-sent')).toHaveCount(0);
   await expect(page.locator('#preview-button')).toBeInViewport({ ratio: 1 });

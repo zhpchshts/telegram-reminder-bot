@@ -1047,9 +1047,6 @@ a:focus-visible,
   border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
-  font-size: 14px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
 }
 
 .preview-label {
@@ -1119,9 +1116,14 @@ a:focus-visible,
   color: var(--text);
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
-  line-height: 20px;
   text-align: left;
+}
+
+.preview,
+.reminder-content-button {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
@@ -1160,8 +1162,7 @@ a:focus-visible,
 }
 
 .reminder-next-run:has(.icon),
-.reminder-period:has(.icon),
-.reminder-chip {
+.reminder-parameter:has(.icon) {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
   column-gap: 7px;
@@ -1174,8 +1175,7 @@ a:focus-visible,
 }
 
 .reminder-next-run .icon,
-.reminder-period .icon,
-.reminder-chip .icon {
+.reminder-parameter .icon {
   margin-top: 2px;
   color: var(--muted);
 }
@@ -1184,56 +1184,44 @@ a:focus-visible,
   color: var(--accent);
 }
 
-.reminder-next-run {
-  font-weight: 600;
-}
-
 .preview-next time,
 .reminder-content-button time {
   display: inline-block;
   max-width: 100%;
-  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
 .reminder-next-run .delivery-timezone {
   grid-column: 2;
+  color: inherit;
+  font-size: inherit;
 }
 
-.reminder-period {
-  margin-top: 2px;
-  color: var(--muted);
+.reminder-parameter {
+  margin-top: 4px;
   text-wrap: pretty;
 }
 
-.reminder-period:not(:has(.icon)) {
+.reminder-parameter:not(:has(.icon)) {
   margin-left: 23px;
 }
 
-.reminder-special-states,
 .preview .schedule-notice,
 .reminder-content-button .schedule-notice {
   margin-top: 5px;
 }
 
 .reminder-last-sent,
-.preview .field-hint,
-.reminder-auto-delete {
+.preview .field-hint {
   margin-top: 10px;
   color: var(--muted);
 }
 
-.preview .field-hint,
-.reminder-auto-delete {
+.preview .field-hint {
   font-size: 13px;
   font-weight: 400;
   line-height: 1.4;
   text-wrap: pretty;
-}
-
-.reminder-last-sent + .reminder-auto-delete,
-.reminder-auto-delete + .field-hint {
-  margin-top: 2px;
 }
 
 strong.delivery-time {
@@ -1486,9 +1474,10 @@ strong.delivery-time {
   }
 }
 
-/* Keep both timestamps the same size when the system font is wide. */
+/* Keep all parameters and both timestamps the same size with wide system fonts. */
 @container (max-width: 32ch) {
   .reminder-next-run,
+  .reminder-parameter,
   .reminder-last-sent {
     font-size: 13px;
     letter-spacing: -0.02em;

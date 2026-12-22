@@ -1031,48 +1031,33 @@ a:focus-visible,
 
 .preview {
   display: grid;
-  gap: 6px;
-  padding: 12px;
+  min-width: 0;
+  padding: 13px 15px;
   border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
+  font-size: 14px;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .preview-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
   color: var(--accent);
   font-size: 13px;
   font-weight: 600;
+  line-height: 18px;
 }
 
 .preview-title {
-  font-size: 16px;
-  font-weight: 625;
-  line-height: 1.35;
   white-space: pre-line;
 }
 
-.preview-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.preview-chip {
-  display: inline-flex;
-  width: fit-content;
-  max-width: 100%;
-  align-items: center;
-  border-radius: 8px;
-  line-height: 1.15;
-  padding: 5px 9px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border);
-  color: var(--muted);
-  font-weight: 500;
+.preview-next {
+  scroll-margin-top: var(--app-safe-area-top);
 }
 
 .reminders-card {
@@ -1143,16 +1128,21 @@ a:focus-visible,
   color: var(--accent-text);
 }
 
+.preview-title,
 .reminder-title {
-  display: -webkit-box;
   min-width: 0;
-  margin: 0 32px 7px 0;
-  overflow: hidden;
+  margin-bottom: 7px;
   font-size: 16px;
   font-weight: 625;
   letter-spacing: -0.005em;
   line-height: 1.32;
   text-wrap: balance;
+}
+
+.reminder-title {
+  display: -webkit-box;
+  margin-right: 32px;
+  overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
   line-clamp: 6;
@@ -1165,9 +1155,14 @@ a:focus-visible,
   column-gap: 7px;
 }
 
+.preview .icon,
 .reminder-content-button .icon {
   width: 16px;
   height: 16px;
+}
+
+.reminder-next-run .icon,
+.reminder-chip .icon {
   margin-top: 2px;
   color: var(--muted);
 }
@@ -1180,6 +1175,7 @@ a:focus-visible,
   font-weight: 600;
 }
 
+.preview-next time,
 .reminder-content-button time {
   display: inline-block;
   max-width: 100%;
@@ -1198,49 +1194,29 @@ a:focus-visible,
 }
 
 .reminder-special-states,
+.preview .schedule-notice,
 .reminder-content-button .schedule-notice {
   margin-top: 5px;
 }
 
 .reminder-last-sent,
+.preview .field-hint,
 .reminder-auto-delete {
   margin-top: 10px;
   color: var(--muted);
 }
 
+.preview .field-hint,
 .reminder-auto-delete {
   font-size: 13px;
+  font-weight: 400;
   line-height: 1.4;
   text-wrap: pretty;
 }
 
-.reminder-last-sent + .reminder-auto-delete {
+.reminder-last-sent + .reminder-auto-delete,
+.reminder-auto-delete + .field-hint {
   margin-top: 2px;
-}
-
-.preview-next {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  overflow-wrap: anywhere;
-  scroll-margin-top: var(--app-safe-area-top);
-}
-
-.delivery-label {
-  display: inline-block;
-  margin-right: 2px;
-  color: var(--muted);
-  font-weight: 400;
-}
-
-.delivery-label .icon {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  margin-right: 5px;
-  vertical-align: -3px;
-  color: var(--accent);
 }
 
 strong.delivery-time {
@@ -1248,11 +1224,6 @@ strong.delivery-time {
   font-weight: 735;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.preview-next time {
-  display: inline-block;
-  max-width: 100%;
 }
 
 .delivery-timezone {
@@ -1509,10 +1480,7 @@ strong.delivery-time {
 
 /* Use the space left after Telegram's safe-area insets. */
 @container (max-width: 352px) {
-  .delivery-label .icon {
-    display: none;
-  }
-
+  .preview,
   .reminder-content-button {
     padding-inline: 12px;
   }
@@ -1524,21 +1492,11 @@ strong.delivery-time {
   }
 }
 
-@container (width > 352px) {
-  .delivery-label ~ .delivery-timezone {
-    margin-left: 23px;
-  }
-}
-
 @container (max-width: 322px) {
   #schedule-type,
   #yearly-date-field select {
     padding-inline: 8px 28px;
     background-position: calc(100% - 6px) 50%;
-  }
-
-  .preview-chip {
-    padding-inline: 6px;
   }
 
   .form.is-editing .form-actions > button {

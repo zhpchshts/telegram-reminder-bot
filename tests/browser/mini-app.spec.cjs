@@ -197,6 +197,11 @@ for (const kind of ['text', 'weather']) {
       await content(page).click();
       await expect(page.locator('#reminder-text')).toHaveValue(updatedText);
       await expect(toggle).toBeChecked({ checked: autoDelete });
+      await page.locator('#preview-button').click();
+      await expect(page.locator('#preview .preview-title')).toHaveText(updatedText);
+      const deletion = page.locator('#preview .reminder-auto-delete');
+      if (autoDelete) await expect(deletion).toHaveText('Автоудаление через 2 дня');
+      else await expect(deletion).toHaveCount(0);
     });
   }
 }
@@ -208,8 +213,10 @@ test('weather and completion options are exclusive and preview matches saved pay
   await page.locator('#completion-repeat-interval').selectOption('30');
   await page.locator('#delete-after-two-days').check();
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview')).toContainText('Каждые 30 минут до выполнения');
-  await expect(page.locator('#preview')).toContainText('Удалить через 2 дня после отметки');
+  await expect(page.locator('#preview .reminder-chip, #preview .reminder-auto-delete')).toHaveText([
+    'Каждые 30 минут до выполнения', 'Автоудаление через 2 дня после отметки',
+  ]);
+  await expectIcon(page.locator('#preview'), 'repeat');
   await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
   await expect(card(page)).toContainText('Каждые 30 минут до выполнения');
@@ -223,8 +230,10 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#requires-completion')).not.toBeChecked();
   await page.locator('#reminder-text').fill('Екатеринбург; Пермь');
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview')).toContainText('Прогноз погоды');
-  await expect(page.locator('#preview')).toContainText('Бот проверит названия при подготовке прогноза.');
+  await expect(page.locator('#preview .reminder-period, #preview .reminder-chip, #preview .field-hint')).toHaveText([
+    'Один раз', 'Прогноз погоды', 'Бот проверит названия при подготовке прогноза.',
+  ]);
+  await expectIcon(page.locator('#preview'), 'weather');
   await expect(page.locator('#preview')).not.toContainText('до выполнения');
   await page.locator('#save-button').click();
   await expect(card(page, 2)).toContainText('Прогноз погоды');
@@ -1522,8 +1531,15 @@ test('short preview and both actions fit the 390px screen without scrolling', as
   await page.locator('#preview-button').click();
   const result = page.locator('#preview');
   await expect(result).toBeInViewport({ ratio: 1 });
+  await expectIcon(result.locator('.preview-label'), 'eye');
   await expectIcon(result, 'clock');
-  await expect(result.locator('.preview-next')).toHaveText(/12:00\s+·\s+20 мая 2035/);
+  await expect(result.locator('.preview-label, .preview-title, .preview-next, .reminder-period')).toHaveText([
+    'Первое напоминание', 'Забрать заказ из пункта выдачи', '12:00 · 20 мая 2035', 'Один раз',
+  ]);
+  await expect(result.locator('.preview-next time')).toHaveCSS('font-size', '14px');
+  await expect(result.locator('.preview-next time')).toHaveCSS('font-weight', '500');
+  await expect(result).not.toContainText('Обычное');
+  await expect(result.locator('.preview-chip, .reminder-menu-button, .reminder-last-sent')).toHaveCount(0);
   await expect(page.locator('#preview-button')).toBeInViewport({ ratio: 1 });
   await expect(page.locator('#save-button')).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
@@ -1649,11 +1665,12 @@ test('new reminder preview explains a skipped local time and shows the actual fi
   }) });
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview')).toContainText(notice);
-  await expect(page.locator('#preview .preview-next').filter({ hasText: 'Первое напоминание' })).toContainText('03:00');
+  await expect(page.locator('#preview .preview-label')).toHaveText('Первое напоминание');
+  await expect(page.locator('#preview .preview-next')).toHaveText('03:00 · 29 марта 2026');
   const noticeBox = await page.locator('#preview').getByText(notice, { exact: true }).boundingBox();
   const delivery = await page.locator('#preview .preview-next').boundingBox();
   expect(noticeBox.y).toBeGreaterThanOrEqual(delivery.y + delivery.height);
-  expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual((await page.locator('.preview-grid').boundingBox()).y);
+  expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual((await page.locator('#preview .reminder-period').boundingBox()).y);
   await expect(page.locator('#start-time')).toHaveValue('02:30');
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body).toMatchObject({
     start_at: '2026-03-29T02:30', timezone_name: 'Europe/Berlin',
@@ -1674,7 +1691,9 @@ test('a one-time editor explains clock changes until the chosen time changes', a
   await expect(page.locator('#next-notification-value .schedule-notice')).toHaveText(original.next_run_notice);
   fixture.store.queueFault('POST', '/api/tma/reminder-preview', { rawBody: JSON.stringify(original) });
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview .preview-next')).toContainText('03:00');
+  await expect(page.locator('#preview .preview-label')).toHaveText('Первое напоминание');
+  await expect(page.locator('#preview .preview-next time')).toHaveText('03:00 · 25 марта 2035');
+  await expect(page.locator('#preview .preview-next .delivery-timezone')).toHaveText('Europe/Berlin');
   await expect(page.locator('#preview .schedule-notice')).toHaveText(original.next_run_notice);
   await expect(page.locator('#form-screen .schedule-notice:visible')).toHaveCount(1);
   await expect(page.locator('#next-notification-field')).toBeHidden();
@@ -1883,9 +1902,10 @@ test('yearly edit sends February 29 without exposing a fake year and displays ba
   fixture.store.queueFault('POST', '/api/tma/reminder-preview', { rawBody: JSON.stringify(preview) });
   await page.locator('#preview-button').click();
   await expect(page.locator('#next-notification-value')).toContainText('2036');
+  await expect(page.locator('#preview .preview-label')).toHaveText('Следующее напоминание');
   await expect(page.locator('#preview .preview-next')).toBeVisible();
-  await expect(page.locator('#preview .preview-next')).toContainText('2036');
-  await expect(page.locator('#preview')).toContainText('29 февраля');
+  await expect(page.locator('#preview .preview-next')).toHaveText('08:15 · 29 февраля 2036');
+  await expect(page.locator('#preview .reminder-period')).toHaveText('Каждый год 29 февраля');
   const payload = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
   expect(payload).toMatchObject({ start_at: '2000-02-29T08:15', reminder_id: 1, expected_revision: 1 });
   const saved = reminder({ ...preview, revision: 2 });
@@ -1893,6 +1913,16 @@ test('yearly edit sends February 29 without exposing a fake year and displays ba
   await page.locator('#save-button').click();
   await expect(content(page)).toContainText('2036');
   expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body.start_at).toBe('2000-02-29T08:15');
+
+  // Without a next delivery, neither the saved date nor the historical anchor is a fallback.
+  await content(page).click();
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', {
+    rawBody: JSON.stringify({ ...preview, next_run_at: null }),
+  });
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview .preview-label')).toHaveText('Следующее напоминание');
+  await expect(page.locator('#preview .preview-next')).toHaveText('не запланировано');
+  await expect(page.locator('#preview time')).toHaveCount(0);
 });
 
 for (const action of ['save', 'preview']) {

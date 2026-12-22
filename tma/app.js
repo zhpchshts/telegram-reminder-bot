@@ -1187,56 +1187,39 @@ function getCompletionLabel(reminder) {
   return `${frequency} до выполнения`;
 }
 
-function getAutoDeleteLabel(reminder) {
-  return reminder.requires_completion
-    ? "Удалить через 2 дня после отметки"
-    : "Удаление через 2 дня";
-}
-
 function showPreview(preview) {
   const timezoneName =
     preview.timezone_name ||
     elements.timezoneName.value ||
     state.context?.timezone_name;
   const isRecurringEdit = isRepeatingEdit();
-  const next = document.createElement("div");
-  next.className = "preview-next";
-  renderDeliveryTime(
-    next,
+  const label = createTextElement(
+    "div",
+    "preview-label",
     isRecurringEdit ? "Следующее напоминание" : "Первое напоминание",
-    isRecurringEdit ? preview.next_run_at : preview.next_run_at || preview.start_at,
-    timezoneName,
   );
+  label.prepend(createIcon("eye"));
 
-  const chips = [getReminderKindLabel(preview.reminder_kind || getReminderKind())];
-  if (preview.schedule_type !== "once" || !preview.requires_completion) {
-    chips.push(preview.schedule_type === "once" ? "Один раз" : preview.period);
-  }
-  if (preview.requires_completion) {
-    chips.push(getCompletionLabel(preview));
-  }
-  if (preview.delete_after_two_days) {
-    chips.push(getAutoDeleteLabel(preview));
-  }
-
-  const grid = document.createElement("div");
-  grid.className = "preview-grid";
-  for (const label of chips) {
-    grid.append(createTextElement("span", "preview-chip", label));
+  const next = document.createElement("div");
+  next.className = "preview-next reminder-next-run";
+  const delivery = isRecurringEdit
+    ? preview.next_run_at
+    : preview.next_run_at || preview.start_at;
+  if (delivery) {
+    appendCardDelivery(next, delivery, timezoneName);
+  } else {
+    next.textContent = "не запланировано";
   }
 
   elements.preview.replaceChildren(
-    createTextElement("div", "preview-label", "Предпросмотр"),
+    label,
     createTextElement("div", "preview-title", preview.reminder_text),
     next,
   );
-  if (preview.next_run_notice) {
-    elements.preview.append(
-      createTextElement("div", "schedule-notice", preview.next_run_notice),
-    );
-  }
-  elements.preview.append(grid);
-  if (preview.reminder_kind === REMINDER_KIND_WEATHER) {
+  const kind = preview.reminder_kind || getReminderKind();
+  appendReminderSchedule(elements.preview, preview, kind);
+  appendAutoDelete(elements.preview, preview);
+  if (kind === REMINDER_KIND_WEATHER) {
     elements.preview.append(
       createTextElement("div", "field-hint", "Бот проверит названия при подготовке прогноза."),
     );
@@ -1252,10 +1235,6 @@ function hidePreview() {
 
 function getReminderKind() {
   return elements.reminderKind?.value || REMINDER_KIND_TEXT;
-}
-
-function getReminderKindLabel(reminderKind) {
-  return reminderKind === REMINDER_KIND_WEATHER ? "Прогноз погоды" : "Обычное";
 }
 
 function getReminderTextLabel(reminderKind = getReminderKind()) {
@@ -1697,7 +1676,7 @@ function renderNextNotification(value, timezoneName, notice) {
     return;
   }
 
-  renderDeliveryTime(elements.nextNotificationValue, "", value, timezoneName);
+  renderDeliveryTime(elements.nextNotificationValue, value, timezoneName);
   if (notice) {
     elements.nextNotificationValue.append(
       createTextElement("span", "schedule-notice", notice),
@@ -1926,6 +1905,60 @@ function createReminderChip(icon, label) {
   return chip;
 }
 
+function appendCardDelivery(container, value, timezoneName) {
+  container.append(createIcon("clock"), createCardTime(value, timezoneName));
+  if (shouldShowTimezoneSuffix(timezoneName)) {
+    container.append(
+      " ",
+      createTextElement("span", "delivery-timezone", timezoneName),
+    );
+  }
+}
+
+function appendReminderSchedule(container, reminder, kind = reminder.reminder_kind) {
+  if (reminder.next_run_notice) {
+    container.append(
+      createTextElement("span", "schedule-notice", reminder.next_run_notice),
+    );
+  }
+  if (reminder.schedule_type !== "once" || !reminder.requires_completion) {
+    const period = reminder.period || "один раз";
+    container.append(
+      createTextElement(
+        "span",
+        "reminder-period",
+        period[0].toUpperCase() + period.slice(1),
+      ),
+    );
+  }
+
+  const specialStates = document.createElement("span");
+  specialStates.className = "reminder-special-states";
+  if (kind === REMINDER_KIND_WEATHER) {
+    specialStates.append(createReminderChip("weather", "Прогноз погоды"));
+  }
+  if (reminder.requires_completion) {
+    specialStates.append(createReminderChip("repeat", getCompletionLabel(reminder)));
+  }
+  if (specialStates.childElementCount) {
+    container.append(specialStates);
+  }
+}
+
+function appendAutoDelete(container, reminder) {
+  if (reminder.delete_after_two_days) {
+    container.append(
+      createTextElement(
+        "span",
+        "reminder-auto-delete",
+        reminder.requires_completion
+          ? "Автоудаление через 2 дня после отметки"
+          : "Автоудаление через 2 дня",
+      ),
+    );
+  }
+}
+
 function createReminderCard(reminder) {
   const card = document.createElement("article");
   card.className = "reminder-card";
@@ -1945,18 +1978,11 @@ function createReminderCard(reminder) {
   const nextRun = document.createElement("span");
   nextRun.className = "reminder-next-run";
   const timezoneName = reminder.timezone_name || state.context?.timezone_name;
-  const showTimezone = shouldShowTimezoneSuffix(timezoneName);
   let nextRunLabel = "";
   if (reminder.schedule_type === "once" && reminder.awaiting_completion) {
     nextRun.append(createIcon("wait"), "Ожидает выполнения");
   } else if (reminder.next_run_at) {
-    nextRun.append(createIcon("clock"), createCardTime(reminder.next_run_at, timezoneName));
-    if (showTimezone) {
-      nextRun.append(
-        " ",
-        createTextElement("span", "delivery-timezone", timezoneName),
-      );
-    }
+    appendCardDelivery(nextRun, reminder.next_run_at, timezoneName);
     nextRunLabel = "Напомню в ";
   } else {
     nextRun.textContent = "Следующее напоминание не запланировано";
@@ -1967,33 +1993,7 @@ function createReminderCard(reminder) {
     `Изменить напоминание: ${excerpt}. ${nextRunLabel}${nextRun.textContent}`,
   );
   contentButton.append(title, nextRun);
-  if (reminder.next_run_notice) {
-    contentButton.append(
-      createTextElement("span", "schedule-notice", reminder.next_run_notice),
-    );
-  }
-  if (reminder.schedule_type !== "once" || !reminder.requires_completion) {
-    const period = reminder.period || "один раз";
-    contentButton.append(
-      createTextElement(
-        "span",
-        "reminder-period",
-        period[0].toUpperCase() + period.slice(1),
-      ),
-    );
-  }
-
-  const specialStates = document.createElement("span");
-  specialStates.className = "reminder-special-states";
-  if (reminder.reminder_kind === REMINDER_KIND_WEATHER) {
-    specialStates.append(createReminderChip("weather", "Прогноз погоды"));
-  }
-  if (reminder.requires_completion) {
-    specialStates.append(createReminderChip("repeat", getCompletionLabel(reminder)));
-  }
-  if (specialStates.childElementCount) {
-    contentButton.append(specialStates);
-  }
+  appendReminderSchedule(contentButton, reminder);
 
   if (reminder.last_sent_at) {
     const lastSent = createTextElement(
@@ -2002,24 +2002,14 @@ function createReminderCard(reminder) {
       "Отправлено в ",
     );
     lastSent.append(createCardTime(reminder.last_sent_at, timezoneName));
-    if (showTimezone) {
+    if (shouldShowTimezoneSuffix(timezoneName)) {
       lastSent.append(` · ${timezoneName}`);
     }
     lastSent.id = `reminder-last-sent-${reminder.id}`;
     contentButton.setAttribute("aria-describedby", lastSent.id);
     contentButton.append(lastSent);
   }
-  if (reminder.delete_after_two_days) {
-    contentButton.append(
-      createTextElement(
-        "span",
-        "reminder-auto-delete",
-        reminder.requires_completion
-          ? "Автоудаление через 2 дня после отметки"
-          : "Автоудаление через 2 дня",
-      ),
-    );
-  }
+  appendAutoDelete(contentButton, reminder);
 
   const actions = document.createElement("div");
   actions.className = "reminder-actions-wrapper";
@@ -2978,11 +2968,10 @@ async function deleteReminder(reminder, invoker) {
   }
 }
 
-function renderDeliveryTime(element, label, value, timezoneName) {
+function renderDeliveryTime(element, value, timezoneName) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) {
-    const prefix = label ? `${label}: ` : "";
-    element.textContent = prefix + formatDateTime(value, timezoneName);
+    element.textContent = formatDateTime(value, timezoneName);
     return;
   }
 
@@ -2996,11 +2985,6 @@ function renderDeliveryTime(element, label, value, timezoneName) {
     ` · ${day}`,
   );
   element.replaceChildren(delivery);
-  if (label) {
-    const caption = createTextElement("span", "delivery-label", label);
-    caption.prepend(createIcon("clock"));
-    element.prepend(caption, " ");
-  }
   if (shouldShowTimezoneSuffix(timezoneName)) {
     element.append(" ", createTextElement("span", "delivery-timezone", timezoneName));
   }

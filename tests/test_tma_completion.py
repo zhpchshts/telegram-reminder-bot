@@ -48,7 +48,7 @@ def test_tma_completion_and_auto_delete_are_compatible() -> None:
         "elements.deleteAfterTwoDays.checked && elements.requiresCompletion"
         not in javascript
     )
-    assert "Удалить через 2 дня после отметки" in javascript
+    assert "Автоудаление через 2 дня после отметки" in javascript
     assert (
         "Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки."
         in javascript

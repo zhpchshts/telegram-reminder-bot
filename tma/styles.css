@@ -1043,7 +1043,7 @@ a:focus-visible,
 .preview {
   display: grid;
   min-width: 0;
-  padding: 13px 15px;
+  padding: 12px 15px;
   border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
@@ -1109,7 +1109,7 @@ a:focus-visible,
 .reminder-content-button {
   display: grid;
   min-width: 0;
-  padding: 13px 15px;
+  padding: 12px 15px;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -1144,7 +1144,7 @@ a:focus-visible,
 .preview-title,
 .reminder-title {
   min-width: 0;
-  margin-bottom: 7px;
+  margin-bottom: 6px;
   font-size: 16px;
   font-weight: 625;
   letter-spacing: -0.005em;

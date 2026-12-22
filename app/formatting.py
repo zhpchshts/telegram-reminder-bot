@@ -1,16 +1,46 @@
 import html
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
+
+from aiogram.utils.formatting import Italic, Text
 
 from app.constants import (
     COMPLETION_REPEAT_INTERVAL_OPTIONS,
     LAST_DAY_OF_MONTH,
     MONTH_NAMES_RU,
     ORDINAL_NAMES_RU,
+    TELEGRAM_MESSAGE_MAX_LENGTH,
     WEEKDAY_NAMES_RU_PLURAL,
     WEEKDAY_NAMES_RU_SINGLE,
 )
 from app.reminder_models import ReminderReadData, hourly_fields
+
+LATE_REMINDER_NOTICE_THRESHOLD = timedelta(minutes=5)
+
+
+def format_late_reminder_notice(
+    scheduled_for_utc: datetime, timezone_name: str, now: datetime
+) -> str:
+    if now - scheduled_for_utc < LATE_REMINDER_NOTICE_THRESHOLD:
+        return ""
+    local = scheduled_for_utc.astimezone(ZoneInfo(timezone_name))
+    return (
+        "⚠️ Доставлено с опозданием\n"
+        f"По плану — {local:%H:%M} · {local.day} {MONTH_NAMES_RU[local.month]} {local.year}"
+    )
+
+
+def text_reminder_payload(
+    text: str, *, repeat: bool = False, late_notice: str = ""
+) -> dict[str, Any]:
+    marker = "🔁 " if repeat else "🔔 "
+    # Keep legacy reminders intact even if they leave no room for decoration.
+    if len(marker) + len(text) <= TELEGRAM_MESSAGE_MAX_LENGTH:
+        text = marker + text
+    if late_notice and len(text) + 2 + len(late_notice) <= TELEGRAM_MESSAGE_MAX_LENGTH:
+        return Text(text, "\n\n", Italic(late_notice)).as_kwargs()
+    return {"text": text}
 
 
 def format_datetime_ru(

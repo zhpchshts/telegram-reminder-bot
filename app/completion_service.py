@@ -39,6 +39,7 @@ from app.database import (
     reschedule_completion_occurrence_after_error,
     stop_completion_repeats_outside_window,
 )
+from app.formatting import format_late_reminder_notice, text_reminder_payload
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData
 from app.schedule_calculations import get_equivalent_occurrence_times
@@ -211,6 +212,7 @@ async def deliver_completion_occurrence(
     scheduled_for_utc: datetime,
     rendered_text: str,
     *,
+    late_notice: str = "",
     occurrence_id: int | None = None,
     expected_revision: int | None = None,
     equivalent_scheduled_for_utc: tuple[datetime, ...] = (),
@@ -290,7 +292,9 @@ async def deliver_completion_occurrence(
             reminder.id,
             occurrence_id,
         )
-    if len(rendered_text) > TELEGRAM_MESSAGE_MAX_LENGTH:
+    # Keep the stored task independent of the current delivery and its delay.
+    payload = text_reminder_payload(rendered_text, late_notice=late_notice)
+    if len(payload["text"]) > TELEGRAM_MESSAGE_MAX_LENGTH:
         error = ValueError("Rendered completion reminder exceeds Telegram limit.")
         await asyncio.to_thread(
             fail_completion_occurrence,
@@ -304,7 +308,7 @@ async def deliver_completion_occurrence(
     try:
         message = await bot.send_message(
             chat_id=reminder.chat_id,
-            text=rendered_text,
+            **payload,
             reply_markup=build_completion_keyboard(occurrence_id),
         )
     except Exception as error:
@@ -414,7 +418,7 @@ async def repeat_active_occurrence(bot: Bot, occurrence) -> None:
     try:
         message = await bot.send_message(
             chat_id=chat_id,
-            text=rendered_text,
+            **text_reminder_payload(rendered_text, repeat=True),
             reply_markup=build_completion_keyboard(occurrence_id),
         )
     except Exception as error:
@@ -618,11 +622,20 @@ async def process_due_completion_occurrences(bot: Bot) -> None:
             if reminder_row is None:
                 continue
             reminder = build_reminder_read_data(reminder_row)
+            scheduled_for = parse_utc_datetime(occurrence["scheduled_for_utc"])
+            rendered_text = str(occurrence["rendered_text"])
+            # Older pending messages can already contain a delay notice.
+            late_notice = ""
+            if rendered_text == reminder.reminder_text:
+                late_notice = format_late_reminder_notice(
+                    scheduled_for, reminder.timezone_name, now
+                )
             await deliver_completion_occurrence(
                 bot,
                 reminder,
-                parse_utc_datetime(occurrence["scheduled_for_utc"]),
-                str(occurrence["rendered_text"]),
+                scheduled_for,
+                rendered_text,
+                late_notice=late_notice,
                 occurrence_id=int(occurrence["id"]),
                 expected_revision=int(occurrence["reminder_revision"]),
             )

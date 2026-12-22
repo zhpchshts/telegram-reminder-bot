@@ -7,10 +7,19 @@ from app.formatting import (
     format_datetime_ru,
     format_period_line,
     format_reminder_read_data_for_list,
+    text_reminder_payload,
 )
 from app.reminder_models import ReminderReadData
 
 TEST_DELIVERY_TRACKING_STARTED_AT = datetime.fromisoformat("2026-07-01T00:00:00+00:00")
+
+
+@pytest.mark.parametrize(("repeat", "marker"), [(False, "🔔 "), (True, "🔁 ")])
+def test_delivery_markers_respect_legacy_message_length(repeat, marker) -> None:
+    text = "я" * (4096 - len(marker))
+    assert text_reminder_payload(text, repeat=repeat) == {"text": marker + text}
+    full = "я" * 4096
+    assert text_reminder_payload(full, repeat=repeat) == {"text": full}
 
 
 def test_format_datetime_ru() -> None:

@@ -75,7 +75,11 @@ from app.database import (
     save_prepared_weather_report,
     WEATHER_LOCATION_CACHE_RETENTION,
 )
-from app.formatting import format_datetime_ru
+from app.formatting import (
+    format_datetime_ru,
+    format_late_reminder_notice,
+    text_reminder_payload,
+)
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData, hourly_fields
 from app.schedule_calculations import (
@@ -94,7 +98,6 @@ WEATHER_REPORT_CACHE_RETENTION = timedelta(minutes=10)
 WEATHER_REPORT_CACHE_LOOKUP_GRACE = timedelta(minutes=1)
 WEATHER_LOCATION_CACHE_CLEANUP_BATCH_SIZE = 1000
 WEATHER_CATCHUP_MAX_AGE = timedelta(hours=6)
-LATE_REMINDER_NOTICE_THRESHOLD = timedelta(minutes=5)
 REMINDER_OCCURRENCE_SEARCH_LIMIT = 100_000
 MESSAGE_DELETION_MAX_AGE = timedelta(hours=48)
 MESSAGE_DELETION_RETRY_DELAY = timedelta(minutes=1)
@@ -378,7 +381,7 @@ async def send_reminder_message(
     reminder_revision: int,
     *,
     use_prepared_weather_report: bool = True,
-    message_prefix: str = "",
+    late_notice: str = "",
 ) -> Message:
     claim_guard = CURRENT_DELIVERY_CLAIM_GUARD.get()
 
@@ -404,11 +407,13 @@ async def send_reminder_message(
         else:
             message = prepared_report["report_html"]
 
+        if late_notice:
+            message += f"\n\n<i>{late_notice}</i>"
         if claim_guard is not None:
             await claim_guard()
         sent_message = await bot.send_message(
             chat_id=chat_id,
-            text=f"{message_prefix}{message}",
+            text=message,
             parse_mode="HTML",
         )
 
@@ -427,7 +432,7 @@ async def send_reminder_message(
         await claim_guard()
     return await bot.send_message(
         chat_id=chat_id,
-        text=f"{message_prefix}{message}",
+        **text_reminder_payload(message, late_notice=late_notice),
     )
 
 
@@ -639,17 +644,6 @@ async def delete_stale_sent_reminder_message(
     )
 
 
-def build_late_reminder_notice(
-    reminder: ReminderReadData,
-    scheduled_for_utc: datetime,
-) -> str:
-    scheduled_for = format_datetime_ru(
-        scheduled_for_utc,
-        reminder.timezone_name,
-    )
-    return f"⚠️ Доставлено с опозданием. Плановое время: {scheduled_for}.\n"
-
-
 def _within_reminder_window(
     reminder: ReminderReadData, scheduled_for: datetime, now: datetime
 ) -> bool:
@@ -722,16 +716,17 @@ async def deliver_reminder_occurrence(
         )
         return DELIVERY_OUTCOME_STALE_WEATHER_SKIPPED
 
-    message_prefix = ""
-    if occurrence_age >= LATE_REMINDER_NOTICE_THRESHOLD:
-        message_prefix = build_late_reminder_notice(reminder, scheduled_for)
+    late_notice = format_late_reminder_notice(
+        scheduled_for, reminder.timezone_name, now
+    )
 
     if reminder.requires_completion:
         completion_outcome = await deliver_completion_occurrence(
             bot,
             reminder,
             scheduled_for,
-            f"{message_prefix}{reminder.reminder_text}",
+            reminder.reminder_text,
+            late_notice=late_notice,
             equivalent_scheduled_for_utc=equivalent_scheduled_for_utc,
         )
         if completion_outcome in {
@@ -750,7 +745,7 @@ async def deliver_reminder_occurrence(
         reminder_id=reminder.id,
         reminder_revision=reminder.revision,
         use_prepared_weather_report=not is_catchup,
-        message_prefix=message_prefix,
+        late_notice=late_notice,
     )
     final_status = "sent" if reminder.schedule_type == "once" else None
     mark_kwargs = {

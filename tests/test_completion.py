@@ -890,6 +890,52 @@ def test_terminal_failure_finalizes_one_time_reminder_as_missed(
     assert recovery["outcome"] == "inactive"
 
 
+def test_recovered_first_delivery_keeps_delay_out_of_repeats_and_result(
+    monkeypatch, tmp_path, publication_clock
+) -> None:
+    reminder_id = prepare_database(monkeypatch, tmp_path)
+    claim = claim_occurrence(reminder_id)
+    bot = FakeBot()
+    publication_clock.current += timedelta(minutes=3)
+    bot.sent_at = publication_clock.current
+    asyncio.run(process_due_completion_occurrences(bot))
+
+    [first] = bot.sent
+    notice = "⚠️ Доставлено с опозданием\nПо плану — 08:00 · 18 июля 2026"
+    assert first["text"] == f"🔔 Проверить релиз\n\n{notice}"
+    [entity] = first["entities"]
+    assert entity.type == "italic"
+    assert entity.extract_from(first["text"]) == notice
+
+    publication_clock.current += timedelta(hours=1)
+    bot.sent_at = publication_clock.current
+    asyncio.run(process_due_completion_occurrences(bot))
+    assert bot.sent[1] == {
+        "chat_id": 100,
+        "text": "🔁 Проверить релиз",
+        "reply_markup": first["reply_markup"],
+    }
+    asyncio.run(
+        process_completion_callback(
+            bot,
+            occurrence_id=claim["occurrence_id"],
+            chat_id=100,
+            callback_message_id=11,
+            callback_message_sent_at=bot.sent_at,
+            user_id=200,
+            display_name="Участник",
+        )
+    )
+    assert bot.edited_text == [
+        {
+            "chat_id": 100,
+            "message_id": 11,
+            "text": "Проверить релиз\n\n✅ Выполнено",
+            "reply_markup": None,
+        }
+    ]
+
+
 @pytest.mark.parametrize("sent_at", ["2026-07-18T09:00:00+00:00", None])
 def test_pending_with_message_id_is_recovered_without_resending(
     monkeypatch, tmp_path, sent_at
@@ -1026,7 +1072,7 @@ def test_delivery_sends_button_and_does_not_duplicate_active(
             "SELECT id FROM reminder_completion_occurrences"
         ).fetchone()[0]
     assert bot.sent[0]["chat_id"] == 100
-    assert bot.sent[0]["text"] == "Проверить релиз"
+    assert bot.sent[0]["text"] == "🔔 Проверить релиз"
     assert bot.sent[0]["reply_markup"].model_dump(exclude_none=True) == {
         "inline_keyboard": [
             [
@@ -2663,7 +2709,8 @@ def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
 
     run_worker_at(first_due)
     assert len(bot.sent) == 2
-    assert bot.sent[1] == bot.sent[0]
+    assert bot.sent[0]["text"] == "🔔 Проверить релиз"
+    assert bot.sent[1] == {**bot.sent[0], "text": "🔁 Проверить релиз"}
     assert bot.deleted == [{"chat_id": 100, "message_id": 10}]
     assert get_message_and_next_repeat() == (11, second_repeat_at)
     assert get_active_reminder_from_db(reminder_id)["last_sent_at_utc"] == (
@@ -2678,7 +2725,7 @@ def test_due_worker_repeats_at_selected_interval_and_deletes_previous(
 
     run_worker_at(second_due)
     assert len(bot.sent) == 3
-    assert bot.sent[2] == bot.sent[0]
+    assert bot.sent[2] == bot.sent[1]
     assert bot.deleted == [
         {"chat_id": 100, "message_id": 10},
         {"chat_id": 100, "message_id": 11},

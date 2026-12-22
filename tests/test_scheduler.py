@@ -75,12 +75,14 @@ class FakeBot:
         text: str,
         parse_mode: str | None = None,
         reply_markup=None,
+        entities=None,
     ):
         self.messages.append(
             {
                 "chat_id": chat_id,
                 "text": text,
                 "parse_mode": parse_mode,
+                **({"entities": entities} if entities is not None else {}),
             }
         )
         message = SimpleNamespace(
@@ -274,7 +276,7 @@ def test_removed_chat_resumes_at_next_calendar_occurrence_after_restart(
             scheduler_clock.current = next_run
             await scheduler_module.run_scheduled_reminder(bot, reminder_id)
             await scheduler_module.process_due_reminder_deliveries(bot)
-            assert [message["text"] for message in bot.messages] == ["Раз в два дня"]
+            assert [message["text"] for message in bot.messages] == ["🔔 Раз в два дня"]
         finally:
             restored.shutdown()
 
@@ -929,7 +931,7 @@ def test_hourly_window_restart_at_night_schedules_next_morning(
     scheduler_clock.current = bot.sent_at = next_morning.astimezone(timezone.utc)
     asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
     asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
-    assert [message["text"] for message in bot.messages] == ["Перерыв"]
+    assert [message["text"] for message in bot.messages] == ["🔔 Перерыв"]
 
 
 def test_hourly_recovery_keeps_phase_after_a_long_outage() -> None:
@@ -1800,7 +1802,7 @@ def test_send_once_reminder_sends_message_and_marks_sent(monkeypatch, text) -> N
     assert bot.messages == [
         {
             "chat_id": 100,
-            "text": text,
+            "text": f"🔔 {text}",
             "parse_mode": None,
         }
     ]
@@ -1834,7 +1836,7 @@ def test_send_repeating_reminder_sends_message_and_stays_active(monkeypatch) -> 
     assert bot.messages == [
         {
             "chat_id": 100,
-            "text": "Тест repeating",
+            "text": "🔔 Тест repeating",
             "parse_mode": None,
         }
     ]
@@ -1931,10 +1933,43 @@ def test_late_notice_uses_scheduled_time_threshold(
         )
     )
 
-    assert (
-        bot.messages[0]["text"].startswith("⚠️ Доставлено с опозданием.")
-        is notice_expected
+    [message] = bot.messages
+    task = "🔔 Проверить доставку"
+    if not notice_expected:
+        assert message["text"] == task
+        assert "entities" not in message
+        return
+    notice = "⚠️ Доставлено с опозданием\nПо плану — 11:55 · 18 июля 2026"
+    assert message["text"] == f"{task}\n\n{notice}"
+    [entity] = message["entities"]
+    assert entity.type == "italic"
+    assert entity.extract_from(message["text"]) == notice
+
+
+def test_late_text_keeps_literal_markup_and_uses_local_date(
+    monkeypatch, scheduler_clock
+) -> None:
+    bot = FakeBot()
+    scheduler_clock.current = datetime(2026, 7, 22, 19, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        scheduler_module, "mark_reminder_occurrence_handled", lambda *a, **kw: True
     )
+    text = "🌷 <b>Чай & кофе</b>\n2 < 3"
+    asyncio.run(
+        scheduler_module.deliver_reminder_occurrence(
+            bot,
+            build_reminder_data(reminder_text=text, timezone_name="Asia/Yekaterinburg"),
+            scheduler_clock.current - timedelta(minutes=8),
+            is_catchup=True,
+        )
+    )
+    [message] = bot.messages
+    notice = "⚠️ Доставлено с опозданием\nПо плану — 00:02 · 23 июля 2026"
+    assert message["text"] == f"🔔 {text}\n\n{notice}"
+    assert message["parse_mode"] is None
+    [entity] = message["entities"]
+    assert entity.type == "italic"
+    assert entity.extract_from(message["text"]) == notice
 
 
 @pytest.mark.parametrize("age", [timedelta(hours=1), timedelta(hours=6)])
@@ -1978,7 +2013,11 @@ def test_fresh_weather_catchup_builds_new_html_report(
     assert build_calls == ["Екатеринбург"]
     assert outcome == scheduler_module.DELIVERY_OUTCOME_SENT
     assert bot.messages[0]["parse_mode"] == "HTML"
-    assert "<b>Новый прогноз</b>" in bot.messages[0]["text"]
+    scheduled = scheduler_clock.current - age
+    assert bot.messages[0]["text"] == (
+        "<b>Новый прогноз</b>\n\n<i>⚠️ Доставлено с опозданием\n"
+        f"По плану — {scheduled:%H:%M} · 18 июля 2026</i>"
+    )
 
 
 @pytest.mark.parametrize(

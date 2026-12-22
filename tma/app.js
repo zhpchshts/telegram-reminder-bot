@@ -1921,15 +1921,18 @@ function appendReminderSchedule(container, reminder, kind = reminder.reminder_ki
       createTextElement("span", "schedule-notice", reminder.next_run_notice),
     );
   }
-  if (reminder.schedule_type !== "once" || !reminder.requires_completion) {
+  const isRecurring = reminder.schedule_type !== "once";
+  if (isRecurring || !reminder.requires_completion) {
     const period = reminder.period || "один раз";
-    container.append(
-      createTextElement(
-        "span",
-        "reminder-period",
-        period[0].toUpperCase() + period.slice(1),
-      ),
+    const periodLabel = createTextElement(
+      "span",
+      "reminder-period",
+      period[0].toUpperCase() + period.slice(1),
     );
+    if (isRecurring) {
+      periodLabel.prepend(createIcon("repeat"));
+    }
+    container.append(periodLabel);
   }
 
   const specialStates = document.createElement("span");
@@ -1938,7 +1941,7 @@ function appendReminderSchedule(container, reminder, kind = reminder.reminder_ki
     specialStates.append(createReminderChip("weather", "Прогноз погоды"));
   }
   if (reminder.requires_completion) {
-    specialStates.append(createReminderChip("repeat", getCompletionLabel(reminder)));
+    specialStates.append(createReminderChip("check-square", getCompletionLabel(reminder)));
   }
   if (specialStates.childElementCount) {
     container.append(specialStates);

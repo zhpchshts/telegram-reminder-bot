@@ -216,12 +216,14 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#preview .reminder-chip, #preview .reminder-auto-delete')).toHaveText([
     'Каждые 30 минут до выполнения', 'Автоудаление через 2 дня после отметки',
   ]);
-  await expectIcon(page.locator('#preview'), 'repeat');
+  await expectIcon(page.locator('#preview .reminder-chip'), 'check-square');
+  await expect(page.locator('#preview use[href="#icon-repeat"]')).toHaveCount(0);
   await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
   await expect(card(page)).toContainText('Каждые 30 минут до выполнения');
   await expect(card(page)).toContainText('Автоудаление через 2 дня после отметки');
-  await expectIcon(content(page), 'repeat');
+  await expectIcon(content(page).locator('.reminder-chip'), 'check-square');
+  await expect(content(page).locator('use[href="#icon-repeat"]')).toHaveCount(0);
   expect(fixture.store.reminders[0]).toMatchObject({ requires_completion: true, repeat_interval_minutes: 30 });
   await createDraft(page);
   await page.locator('#requires-completion').check();
@@ -234,10 +236,12 @@ test('weather and completion options are exclusive and preview matches saved pay
     'Один раз', 'Прогноз погоды', 'Бот проверит названия при подготовке прогноза.',
   ]);
   await expectIcon(page.locator('#preview'), 'weather');
+  await expect(page.locator('#preview .reminder-period svg')).toHaveCount(0);
   await expect(page.locator('#preview')).not.toContainText('до выполнения');
   await page.locator('#save-button').click();
   await expect(card(page, 2)).toContainText('Прогноз погоды');
   await expectIcon(content(page, 2), 'weather');
+  await expect(content(page, 2).locator('.reminder-period svg')).toHaveCount(0);
   expect(fixture.store.reminders[1]).toMatchObject({ reminder_kind: 'weather', requires_completion: false, repeat_interval_minutes: null });
 });
 
@@ -1401,11 +1405,13 @@ for (const [schedule, controls, expected] of [
     }
     await page.locator('#preview-button').click();
     await expect(page.locator('#preview')).toBeVisible();
+    await expectIcon(page.locator('#preview .reminder-period'), 'repeat');
     const preview = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
     expect(preview).toMatchObject({ schedule_type: schedule, start_at: '2035-05-20T12:00',
       interval_days: null, interval_weeks: null, day_of_week: null, month_week_number: null, month_day: null, ...expected });
     await page.locator('#save-button').click();
     await expect(content(page)).toBeVisible();
+    await expectIcon(content(page).locator('.reminder-period'), 'repeat');
     expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toEqual(preview);
     await content(page).click();
     await expect(page.locator('#schedule-type')).toBeDisabled();
@@ -1478,6 +1484,8 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   await expect(first).toHaveText('07:00 · 20 мая 2035');
   await expect(first).not.toContainText('UTC');
   const second = content(page, 2);
+  await expectIcon(second.locator('.reminder-period'), 'repeat');
+  await expectIcon(second.locator('.reminder-chip'), 'check-square');
   await expect(second.locator(':scope > *')).toHaveText([
     'Полить цветы', '07:00 · 20 мая 2035', 'Каждые 3 дн.', 'Каждый час до выполнения',
     'Отправлено в 07:00 · 17 мая 2035', 'Автоудаление через 2 дня после отметки',

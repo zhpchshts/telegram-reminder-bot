@@ -1149,6 +1149,7 @@ a:focus-visible,
 }
 
 .reminder-next-run:has(.icon),
+.reminder-period:has(.icon),
 .reminder-chip {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -1162,6 +1163,7 @@ a:focus-visible,
 }
 
 .reminder-next-run .icon,
+.reminder-period .icon,
 .reminder-chip .icon {
   margin-top: 2px;
   color: var(--muted);
@@ -1188,9 +1190,13 @@ a:focus-visible,
 }
 
 .reminder-period {
-  margin: 2px 0 0 23px;
+  margin-top: 2px;
   color: var(--muted);
   text-wrap: pretty;
+}
+
+.reminder-period:not(:has(.icon)) {
+  margin-left: 23px;
 }
 
 .reminder-special-states,

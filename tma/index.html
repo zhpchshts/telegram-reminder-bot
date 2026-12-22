@@ -221,6 +221,7 @@
               <select id="schedule-type" name="schedule_type" required>
                 <option value="once">Один раз</option>
                 <option value="yearly_date">Каждый год</option>
+                <option value="every_hours">Интервал в часах</option>
                 <option value="every_days">Интервал в днях</option>
                 <option value="every_week">Интервал в неделях</option>
                 <option value="monthly_weekday">Месяц · день недели</option>
@@ -256,6 +257,67 @@
                 </label>
               </div>
               <span id="yearly-date-error" class="field-error" hidden></span>
+            </div>
+
+            <div id="hourly-fields" class="field-grid conditional-field" hidden>
+              <label class="field">
+                <span id="interval-hours-label">Раз в сколько часов</span>
+                <input
+                  id="interval-hours"
+                  aria-labelledby="interval-hours-label"
+                  aria-describedby="interval-hours-error schedule-hint"
+                  name="interval_hours"
+                  type="number"
+                  min="1"
+                  max="876000"
+                  step="1"
+                  inputmode="numeric"
+                />
+                <span id="interval-hours-error" class="field-error" hidden></span>
+              </label>
+
+              <div class="auto-delete-field">
+                <label class="auto-delete-title" for="use-hourly-window">
+                  Напоминать только в указанные часы
+                </label>
+                <label class="auto-delete-switch" for="use-hourly-window">
+                  <input
+                    id="use-hourly-window"
+                    type="checkbox"
+                    role="switch"
+                    aria-controls="hourly-window-fields"
+                    aria-describedby="schedule-hint"
+                  />
+                  <span class="auto-delete-switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div id="hourly-window-fields" class="start-at-grid" hidden>
+                <label class="field compact-field">
+                  <span id="window-start-label">С</span>
+                  <input
+                    id="window-start"
+                    name="window_start"
+                    type="time"
+                    value="08:00"
+                    aria-labelledby="window-start-label"
+                    aria-describedby="window-start-error schedule-hint"
+                  />
+                  <span id="window-start-error" class="field-error" hidden></span>
+                </label>
+                <label class="field compact-field">
+                  <span id="window-end-label">До</span>
+                  <input
+                    id="window-end"
+                    name="window_end"
+                    type="time"
+                    value="22:00"
+                    aria-labelledby="window-end-label"
+                    aria-describedby="window-end-error schedule-hint"
+                  />
+                  <span id="window-end-error" class="field-error" hidden></span>
+                </label>
+              </div>
             </div>
 
             <div id="interval-days-field" class="field conditional-field">

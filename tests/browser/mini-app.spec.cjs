@@ -528,7 +528,9 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
-for (const [schedule, field] of [['every_days', 'interval-days'], ['every_week', 'interval-weeks']]) {
+for (const [schedule, field] of [
+  ['every_hours', 'interval-hours'], ['every_days', 'interval-days'], ['every_week', 'interval-weeks'],
+]) {
   test(`invalid hidden ${schedule} field does not block changing to once`, async ({ page, fixture }) => {
     await openApp(page, fixture);
     await createDraft(page);
@@ -537,9 +539,13 @@ for (const [schedule, field] of [['every_days', 'interval-days'], ['every_week',
     await page.locator('#schedule-type').selectOption('once');
     await page.locator('#save-button').click();
     await expect(content(page)).toContainText('Купить тестовый чай');
-    expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toMatchObject({
+    const payload = requests(fixture, 'POST', '/api/tma/reminders')[0].body;
+    expect(payload).toMatchObject({
       schedule_type: 'once', interval_days: null, interval_weeks: null,
     });
+    for (const key of ['interval_hours', 'window_start', 'window_end']) {
+      expect(payload).not.toHaveProperty(key);
+    }
   });
 }
 
@@ -1390,6 +1396,7 @@ test('320px screen keeps long text, actions and modal within viewport', async ({
 
 for (const [schedule, controls, expected] of [
   ['yearly_date', [], {}],
+  ['every_hours', [['#interval-hours', '5', 'fill']], { interval_hours: 5, window_start: null, window_end: null }],
   ['every_days', [['#interval-days', '3', 'fill']], { interval_days: 3 }],
   ['every_week', [['#interval-weeks', '2', 'fill'], ['#day-of-week', 'MON']], { interval_weeks: 2, day_of_week: 'MON' }],
   ['monthly_weekday', [['#month-week-number', '2'], ['#month-day-of-week', 'FRI']], { month_week_number: 2, day_of_week: 'FRI' }],
@@ -1431,6 +1438,103 @@ for (const [schedule, controls, expected] of [
     });
   });
 }
+
+test('hourly window shows daily times and survives preview, creation and editing', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  const toggle = page.getByRole('switch', { name: 'Напоминать только в указанные часы' });
+  const start = page.locator('#window-start');
+  const end = page.locator('#window-end');
+  const hint = page.locator('#schedule-hint');
+  await expect(page.locator('#hourly-fields')).toBeHidden();
+  await page.locator('#schedule-type').selectOption({ label: 'Интервал в часах' });
+  await page.locator('#interval-hours').fill('4');
+  await expect(toggle).not.toBeChecked();
+  await expect(start).toBeHidden();
+  await expect(end).toBeDisabled();
+  await expect(hint).toContainText('круглосуточно');
+  await toggle.check();
+  await expect(page.locator('#start-at-label')).toHaveText('Начать не раньше');
+  await expect(start).toHaveValue('08:00');
+  await expect(end).toHaveValue('22:00');
+  await expect(hint).toHaveText('Ежедневно в 08:00, 12:00, 16:00 и 20:00.');
+  await start.fill('09:15');
+  await end.fill('17:15');
+  await expect(hint).toHaveText('Ежедневно в 09:15, 13:15 и 17:15.');
+  const fields = { schedule_type: 'every_hours', interval_hours: 4, window_start: '09:15', window_end: '17:15' };
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { status: 200, body: reminder({
+    ...fields, is_repeating: true, period: 'раз в 4 часа с 09:15 до 17:15', next_run_at: '2035-05-20T13:15:00+05:00',
+  }) });
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview time')).toContainText('13:15');
+  await expect(page.locator('#start-time')).toHaveValue('12:00');
+  const preview = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
+  expect(preview).toMatchObject({ ...fields, start_at: '2035-05-20T12:00' });
+  await page.locator('#save-button').click();
+  await content(page).click();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toEqual(preview);
+  await expect(toggle).toBeChecked();
+  await expect(start).toHaveValue('09:15');
+  await expect(end).toHaveValue('17:15');
+  await page.locator('#interval-hours').fill('3');
+  await expect(hint).toHaveText('Ежедневно в 09:15, 12:15 и 15:15.');
+  await expect(page.locator('#next-notification-value')).toContainText('Расписание изменилось');
+  await page.locator('#save-button').click();
+  await content(page).click();
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body).toMatchObject({
+    ...fields, interval_hours: 3, expected_revision: 1,
+  });
+  await toggle.uncheck();
+  await expect(end).toBeHidden();
+  await expect(page.locator('#start-time-label')).toHaveText('Время напоминания');
+  await page.locator('#save-button').click();
+  await expect(content(page)).toBeVisible();
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[1].body).toMatchObject({
+    interval_hours: 3, window_start: null, window_end: null, expected_revision: 2,
+  });
+  await createDraft(page);
+  await page.locator('#schedule-type').selectOption('every_hours');
+  await expect(toggle).not.toBeChecked();
+  await expect(page.locator('#interval-hours')).toHaveValue('');
+  await toggle.check();
+  await expect(start).toHaveValue('08:00');
+  await expect(end).toHaveValue('22:00');
+});
+
+test('hourly intervals and time boundaries are validated before making requests', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#schedule-type').selectOption('every_hours');
+  const hours = page.locator('#interval-hours');
+  const end = page.locator('#window-end');
+  await hours.fill('1.5');
+  await page.locator('#save-button').click();
+  await expectInlineError(page, 'interval-hours', 'Введи целое число от 1.');
+  await hours.fill('876001');
+  await expectInlineError(page, 'interval-hours', 'Введи число не больше 876000.');
+  await hours.fill('1');
+  await page.locator('#use-hourly-window').check();
+  await end.fill('08:00');
+  await page.locator('#preview-button').click();
+  await expectInlineError(page, 'window-end', 'Выбери время позже начала в тот же день.');
+  await expect(page.locator('#schedule-hint')).toBeHidden();
+  await end.fill('07:00');
+  await expectInlineError(page, 'window-end', 'Выбери время позже начала в тот же день.');
+  await end.fill('');
+  await expectInlineError(page, 'window-end', 'Укажи время окончания.');
+  await page.locator('#window-start').fill('');
+  await expectInlineError(page, 'window-start', 'Укажи время начала.');
+  await page.locator('#save-button').click();
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+  expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
+  await page.locator('#use-hourly-window').uncheck();
+  await expect(page.locator('#reminder-form [aria-invalid="true"]')).toHaveCount(0);
+  await page.locator('#save-button').click();
+  await expect(content(page)).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toMatchObject({
+    interval_hours: 1, window_start: null, window_end: null,
+  });
+});
 
 // Long words keep the six-line clamp exercised within the 150-character excerpt.
 const longCardText = 'Зарегистрироваться. '.repeat(24).trim();

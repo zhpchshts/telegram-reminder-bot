@@ -404,6 +404,11 @@ def test_build_reminder_form_options_response() -> None:
                 required_fields=[],
             ),
             ReminderScheduleTypeOption(
+                value="every_hours",
+                label="Интервал в часах",
+                required_fields=["interval_hours"],
+            ),
+            ReminderScheduleTypeOption(
                 value="every_days",
                 label="Интервал в днях",
                 required_fields=["interval_days"],

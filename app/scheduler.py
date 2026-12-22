@@ -27,7 +27,11 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.calendar_trigger import CalendarReminderTrigger
+from app.calendar_trigger import (
+    CalendarReminderTrigger,
+    build_hourly_trigger,
+    is_current_hourly_occurrence,
+)
 from app.config import APP_TIMEZONE_NAME
 from app.completion_service import (
     deliver_completion_occurrence,
@@ -73,7 +77,7 @@ from app.database import (
 )
 from app.formatting import format_datetime_ru
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
-from app.reminder_models import ReminderReadData
+from app.reminder_models import ReminderReadData, hourly_fields
 from app.schedule_calculations import (
     get_equivalent_occurrence_times,
     get_month_day_range_for_week_number,
@@ -104,6 +108,7 @@ DELIVERY_OUTCOME_STALE_WEATHER_SKIPPED = "stale_weather_skipped"
 DELIVERY_OUTCOME_STALE_WEATHER_UNRECORDED = "stale_weather_unrecorded"
 DELIVERY_OUTCOME_RETRY_SCHEDULED = "retry_scheduled"
 DELIVERY_OUTCOME_FAILED = "failed"
+DELIVERY_OUTCOME_OUTSIDE_WINDOW = "outside_window"
 REMINDER_RESTORE_CATCHUP_LIMIT = 100
 REMINDER_DELIVERY_CLAIM_TIMEOUT = timedelta(minutes=2)
 REMINDER_DELIVERY_CLAIM_HEARTBEAT_SECONDS = 30
@@ -137,6 +142,10 @@ CURRENT_DELIVERY_CLAIM_GUARD: ContextVar[DeliveryClaimGuard | None] = ContextVar
 
 
 class ReminderDeliveryClaimLostError(RuntimeError):
+    pass
+
+
+class ReminderDeliveryWindowClosedError(RuntimeError):
     pass
 
 
@@ -641,6 +650,19 @@ def build_late_reminder_notice(
     return f"⚠️ Доставлено с опозданием. Плановое время: {scheduled_for}.\n"
 
 
+def _within_reminder_window(
+    reminder: ReminderReadData, scheduled_for: datetime, now: datetime
+) -> bool:
+    return is_current_hourly_occurrence(
+        scheduled_for_utc=scheduled_for,
+        now=now,
+        timezone_name=reminder.timezone_name,
+        interval_hours=reminder.interval_hours,
+        window_start=reminder.window_start,
+        window_end=reminder.window_end,
+    )
+
+
 async def deliver_reminder_occurrence(
     bot: Bot,
     reminder: ReminderReadData,
@@ -653,6 +675,8 @@ async def deliver_reminder_occurrence(
     scheduled_for = ensure_timezone_aware(scheduled_for_utc).astimezone(timezone.utc)
     now = datetime.now(timezone.utc)
     occurrence_age = now - scheduled_for
+    if not _within_reminder_window(reminder, scheduled_for, now):
+        return DELIVERY_OUTCOME_OUTSIDE_WINDOW
 
     if (
         is_catchup
@@ -959,7 +983,16 @@ async def deliver_persisted_reminder_occurrence(
         maintain_claim_heartbeat(),
         name=f"reminder-delivery-heartbeat-{claimed_occurrence_id}",
     )
-    claim_guard_token = CURRENT_DELIVERY_CLAIM_GUARD.set(assert_claim_is_owned)
+
+    async def check_before_send() -> None:
+        await assert_claim_is_owned()
+        # Preparing a weather report can run past the end of the window.
+        if not _within_reminder_window(
+            reminder, scheduled_for_utc, datetime.now(timezone.utc)
+        ):
+            raise ReminderDeliveryWindowClosedError
+
+    claim_guard_token = CURRENT_DELIVERY_CLAIM_GUARD.set(check_before_send)
 
     try:
         # Telegram and SQLite cannot participate in one atomic transaction.
@@ -973,6 +1006,8 @@ async def deliver_persisted_reminder_occurrence(
             is_catchup=is_catchup,
             expected_revision=claim_revision,
         )
+    except ReminderDeliveryWindowClosedError:
+        outcome = DELIVERY_OUTCOME_OUTSIDE_WINDOW
     except ReminderDeliveryClaimLostError:
         return DELIVERY_OUTCOME_RETRY_SCHEDULED
     except Exception as error:
@@ -990,6 +1025,7 @@ async def deliver_persisted_reminder_occurrence(
     if outcome in {
         DELIVERY_OUTCOME_SENT,
         DELIVERY_OUTCOME_STALE_WEATHER_SKIPPED,
+        DELIVERY_OUTCOME_OUTSIDE_WINDOW,
     }:
         try:
             await asyncio.to_thread(
@@ -1460,6 +1496,9 @@ def build_reminder_trigger(
     *,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -1469,6 +1508,14 @@ def build_reminder_trigger(
     tracking_started_at_utc: datetime | None = None,
 ):
     job_timezone = ZoneInfo(timezone_name or APP_TIMEZONE_NAME)
+    if schedule_type == "every_hours":
+        return build_hourly_trigger(
+            start_at=start_at,
+            interval_hours=interval_hours,
+            window_start=window_start,
+            window_end=window_end,
+            job_timezone=job_timezone,
+        )
     if schedule_type == "once":
         return DateTrigger(
             run_date=resolve_once_run_at(
@@ -1545,6 +1592,7 @@ def get_latest_unhandled_run_at(
     trigger = build_reminder_trigger(
         schedule_type=reminder.schedule_type,
         start_at=reminder.start_at,
+        **hourly_fields(reminder),
         interval_days=reminder.interval_days,
         interval_weeks=reminder.interval_weeks,
         day_of_week=reminder.day_of_week,
@@ -1568,6 +1616,27 @@ def get_latest_unhandled_run_at(
 
     step = timedelta(microseconds=1)
     search_from = lower_bound - step if lower_bound_is_inclusive else lower_bound + step
+
+    if reminder.schedule_type == "every_hours":
+        if reminder.window_start is not None:
+            # Never replay yesterday's hourly reminders or wake a chat at night.
+            zone = ZoneInfo(reminder.timezone_name)
+            local_now = now_utc.astimezone(zone)
+            if (
+                not reminder.window_start
+                <= local_now.strftime("%H:%M")
+                <= reminder.window_end
+            ):
+                return None
+            midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+            search_from = max(
+                search_from, resolve_local_datetime(midnight).astimezone(timezone.utc)
+            )
+        else:
+            # Only the latest slot is recoverable, including after a long outage.
+            interval = timedelta(hours=reminder.interval_hours)
+            if now_utc - search_from >= interval:
+                search_from = now_utc - interval + step
 
     fire_time = trigger.get_next_fire_time(None, search_from)
     latest_run_at: datetime | None = None
@@ -1618,6 +1687,9 @@ def get_next_run_at_for_schedule(
     *,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -1639,6 +1711,9 @@ def get_next_run_at_for_schedule(
     trigger = build_reminder_trigger(
         schedule_type=schedule_type,
         start_at=start_at,
+        interval_hours=interval_hours,
+        window_start=window_start,
+        window_end=window_end,
         interval_days=interval_days,
         interval_weeks=interval_weeks,
         day_of_week=day_of_week,
@@ -1665,6 +1740,7 @@ def _get_next_run_at_after_handled(
     next_run_at = get_next_run_at_for_schedule(
         schedule_type=reminder.schedule_type,
         start_at=reminder.start_at,
+        **hourly_fields(reminder),
         interval_days=reminder.interval_days,
         interval_weeks=reminder.interval_weeks,
         day_of_week=reminder.day_of_week,
@@ -1688,6 +1764,9 @@ def schedule_reminder(
     chat_id: int | None = None,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -1712,6 +1791,9 @@ def schedule_reminder(
     trigger = build_reminder_trigger(
         schedule_type=schedule_type,
         start_at=start_at,
+        interval_hours=interval_hours,
+        window_start=window_start,
+        window_end=window_end,
         interval_days=interval_days,
         interval_weeks=interval_weeks,
         day_of_week=day_of_week,
@@ -1759,6 +1841,7 @@ def schedule_reminder_data(
         chat_id=reminder.chat_id,
         schedule_type=reminder.schedule_type,
         start_at=reminder.start_at,
+        **hourly_fields(reminder),
         interval_days=reminder.interval_days,
         interval_weeks=reminder.interval_weeks,
         day_of_week=reminder.day_of_week,

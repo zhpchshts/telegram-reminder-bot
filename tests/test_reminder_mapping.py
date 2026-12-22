@@ -68,6 +68,33 @@ def test_build_reminder_read_data_maps_row_to_read_model() -> None:
     )
 
 
+def test_build_reminder_read_data_maps_hourly_interval_and_window() -> None:
+    reminder = build_reminder_read_data(
+        {
+            "id": 42,
+            "chat_id": 100,
+            "text": "Перерыв",
+            "reminder_kind": REMINDER_KIND_TEXT,
+            "schedule_type": "every_hours",
+            "start_at": "2099-06-10T09:15:00+05:00",
+            "interval_hours": 3,
+            "window_start": "09:15",
+            "window_end": "18:45",
+            "interval_days": None,
+            "interval_weeks": None,
+            "day_of_week": None,
+            "month_week_number": None,
+            "month_day": None,
+            "timezone": "Asia/Yekaterinburg",
+            "delivery_tracking_started_at_utc": "2026-07-01T05:00:00+00:00",
+            "last_handled_scheduled_for_utc": None,
+        }
+    )
+    assert reminder.interval_hours == 3
+    assert reminder.window_start == "09:15"
+    assert reminder.window_end == "18:45"
+
+
 def test_build_reminder_read_data_uses_default_timezone_when_row_timezone_is_none() -> (
     None
 ):

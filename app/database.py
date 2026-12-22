@@ -100,6 +100,9 @@ def _create_reminder_in_db(
     reminder_kind: str = REMINDER_KIND_TEXT,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -165,6 +168,9 @@ def _create_reminder_in_db(
                 schedule_type,
                 status,
                 start_at,
+                interval_hours,
+                window_start,
+                window_end,
                 interval_days,
                 interval_weeks,
                 day_of_week,
@@ -183,8 +189,8 @@ def _create_reminder_in_db(
                 created_at
             )
             VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL,
-                ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                1, ?, NULL, ?, ?, ?, ?
             )
             """,
             (
@@ -194,6 +200,9 @@ def _create_reminder_in_db(
                 schedule_type,
                 "active",
                 start_at.isoformat(timespec="seconds"),
+                interval_hours,
+                window_start,
+                window_end,
                 interval_days,
                 interval_weeks,
                 day_of_week,
@@ -225,6 +234,9 @@ def create_reminder_in_db(
     reminder_kind: str = REMINDER_KIND_TEXT,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -241,6 +253,9 @@ def create_reminder_in_db(
         reminder_kind=reminder_kind,
         schedule_type=schedule_type,
         start_at=start_at,
+        interval_hours=interval_hours,
+        window_start=window_start,
+        window_end=window_end,
         interval_days=interval_days,
         interval_weeks=interval_weeks,
         day_of_week=day_of_week,
@@ -263,6 +278,9 @@ def create_reminder_idempotently_in_db(
     start_at: datetime,
     client_request_id: str,
     client_request_hash: str,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -279,6 +297,9 @@ def create_reminder_idempotently_in_db(
         reminder_kind=reminder_kind,
         schedule_type=schedule_type,
         start_at=start_at,
+        interval_hours=interval_hours,
+        window_start=window_start,
+        window_end=window_end,
         interval_days=interval_days,
         interval_weeks=interval_weeks,
         day_of_week=day_of_week,
@@ -379,6 +400,9 @@ def update_reminder_in_db(
     reminder_kind: str = REMINDER_KIND_TEXT,
     schedule_type: str,
     start_at: datetime,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -402,6 +426,9 @@ def update_reminder_in_db(
                 reminder_kind = ?,
                 schedule_type = ?,
                 start_at = ?,
+                interval_hours = ?,
+                window_start = ?,
+                window_end = ?,
                 interval_days = ?,
                 interval_weeks = ?,
                 day_of_week = ?,
@@ -422,6 +449,9 @@ def update_reminder_in_db(
                 reminder_kind,
                 schedule_type,
                 start_at.isoformat(timespec="seconds"),
+                interval_hours,
+                window_start,
+                window_end,
                 interval_days,
                 interval_weeks,
                 day_of_week,
@@ -1949,17 +1979,24 @@ def _supersede_completion_occurrence(
     *,
     occurrence_id: int,
     now_utc: str,
-) -> None:
-    connection.execute(
-        """
+    only_unsent: bool = False,
+) -> bool:
+    condition = (
+        "status = 'pending' AND current_message_id IS NULL"
+        if only_unsent
+        else "status IN ('pending', 'active')"
+    )
+    cursor = connection.execute(
+        f"""
         UPDATE reminder_completion_occurrences
         SET status = 'superseded', superseded_at_utc = ?,
             next_repeat_at_utc = NULL, delivery_claim_token = NULL,
             delivery_claimed_at_utc = NULL, updated_at_utc = ?
-        WHERE id = ? AND status IN ('pending', 'active')
+        WHERE id = ? AND {condition}
         """,
         (now_utc, now_utc, occurrence_id),
     )
+    return cursor.rowcount == 1
 
 
 def _supersede_older_pending_completion_occurrences(
@@ -3061,24 +3098,51 @@ def get_repeatable_completion_occurrence(
     with get_connection() as connection:
         return connection.execute(
             f"""
-            SELECT {COMPLETION_OCCURRENCE_COLUMNS},
-                   (
-                       SELECT repeat_interval_minutes
-                       FROM reminders
-                       WHERE reminders.id = reminder_completion_occurrences.reminder_id
-                   ) AS parent_repeat_interval_minutes
-            FROM reminder_completion_occurrences
-            WHERE id = ? AND status = 'active' AND current_message_id = ?
-              AND EXISTS (
-                  SELECT 1 FROM reminders
-                  WHERE reminders.id = reminder_completion_occurrences.reminder_id
-                    AND reminders.status = 'active'
-                    AND reminders.requires_completion = 1
-                    AND reminders.revision = reminder_completion_occurrences.reminder_revision
-              )
+            SELECT occurrence.*,
+                   parent.repeat_interval_minutes AS parent_repeat_interval_minutes,
+                   parent.interval_hours AS parent_interval_hours,
+                   parent.window_start AS parent_window_start,
+                   parent.window_end AS parent_window_end,
+                   parent.timezone AS parent_timezone
+            FROM (
+                SELECT {COMPLETION_OCCURRENCE_COLUMNS}
+                FROM reminder_completion_occurrences
+                WHERE id = ? AND status = 'active' AND current_message_id = ?
+                  AND next_repeat_at_utc IS NOT NULL
+            ) AS occurrence
+            JOIN reminders AS parent ON parent.id = occurrence.reminder_id
+              AND parent.revision = occurrence.reminder_revision
+            WHERE parent.status = 'active' AND parent.requires_completion = 1
             """,
             (occurrence_id, expected_message_id),
         ).fetchone()
+
+
+def stop_completion_repeats_outside_window(
+    *,
+    occurrence_id: int,
+    expected_message_id: int | None,
+) -> bool:
+    now_utc = format_utc_datetime(datetime.now(UTC))
+    with get_connection() as connection:
+        if expected_message_id is None:
+            return _supersede_completion_occurrence(
+                connection,
+                occurrence_id=occurrence_id,
+                now_utc=now_utc,
+                only_unsent=True,
+            )
+
+        # Keep the existing button usable until the next planned occurrence.
+        cursor = connection.execute(
+            """
+            UPDATE reminder_completion_occurrences
+            SET next_repeat_at_utc = NULL, updated_at_utc = ?
+            WHERE id = ? AND status = 'active' AND current_message_id = ?
+            """,
+            (now_utc, occurrence_id, expected_message_id),
+        )
+        return cursor.rowcount == 1
 
 
 def replace_active_completion_message(

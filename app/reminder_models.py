@@ -19,6 +19,9 @@ class ReminderCreateData:
     day_of_week: str | None = None
     month_week_number: int | None = None
     month_day: int | None = None
+    interval_hours: int | None = None
+    window_start: str | None = None
+    window_end: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,3 +48,19 @@ class ReminderReadData:
     delivery_paused: bool = False
     delivery_resumed_at_utc: datetime | None = None
     last_sent_at_utc: datetime | None = None
+    interval_hours: int | None = None
+    window_start: str | None = None
+    window_end: str | None = None
+
+
+def hourly_fields(
+    data: ReminderCreateData | ReminderReadData,
+) -> dict[str, int | str | None]:
+    """Keep the existing request and response shape for other schedules."""
+    if data.schedule_type != "every_hours":
+        return {}
+    return {
+        "interval_hours": data.interval_hours,
+        "window_start": data.window_start,
+        "window_end": data.window_end,
+    }

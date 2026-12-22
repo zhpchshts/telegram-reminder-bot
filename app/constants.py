@@ -74,6 +74,7 @@ WEATHER_REMINDER_TEXT_MAX_LENGTH = 600
 WEATHER_LOCATION_MAX_LENGTH = 100
 MAX_WEATHER_LOCATIONS = 5
 MAX_INTERVAL_DAYS = 36_500
+MAX_INTERVAL_HOURS = MAX_INTERVAL_DAYS * 24
 MAX_INTERVAL_WEEKS = 5_200
 MAX_ACTIVE_REMINDERS_PER_CHAT = 200
 SQLITE_INT64_MAX = (1 << 63) - 1
@@ -115,6 +116,9 @@ REMINDER_COLUMNS = """
     schedule_type,
     status,
     start_at,
+    interval_hours,
+    window_start,
+    window_end,
     interval_days,
     interval_weeks,
     day_of_week,
@@ -145,6 +149,9 @@ REMINDER_COLUMNS = """
 
 SCHEMA_MIGRATIONS = {
     "reminder_kind": "reminder_kind TEXT NOT NULL DEFAULT 'text'",
+    "interval_hours": "interval_hours INTEGER",
+    "window_start": "window_start TEXT",
+    "window_end": "window_end TEXT",
     "interval_weeks": "interval_weeks INTEGER",
     "day_of_week": "day_of_week TEXT",
     "month_week_number": "month_week_number INTEGER",

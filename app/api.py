@@ -45,7 +45,7 @@ from app.api_models import (
 from app.config import API_ALLOWED_ORIGINS
 from app.constants import SQLITE_INT64_MAX
 from app.database import check_required_database_schema
-from app.reminder_models import ReminderCreateData, ReminderReadData
+from app.reminder_models import ReminderCreateData, ReminderReadData, hourly_fields
 from app.reminder_service import (
     ReminderIdempotencyConflictError,
     ReminderIdempotencyPendingError,
@@ -343,6 +343,9 @@ def build_repeating_reminder_update_request(
         schedule_type=request.schedule_type,
         start_at=schedule_start_at,
         timezone_name=request.timezone_name,
+        interval_hours=request.interval_hours,
+        window_start=request.window_start,
+        window_end=request.window_end,
         interval_days=request.interval_days,
         interval_weeks=request.interval_weeks,
         day_of_week=request.day_of_week,
@@ -387,6 +390,7 @@ def get_next_run_at_for_reminder_data(
     return get_next_run_at_for_schedule(
         schedule_type=data.schedule_type,
         start_at=data.start_at,
+        **hourly_fields(data),
         interval_days=data.interval_days,
         interval_weeks=data.interval_weeks,
         day_of_week=data.day_of_week,

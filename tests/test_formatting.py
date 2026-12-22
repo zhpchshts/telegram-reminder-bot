@@ -42,6 +42,22 @@ def test_format_period_line_once() -> None:
     assert result == "один раз"
 
 
+@pytest.mark.parametrize(
+    ("hours", "expected"),
+    [
+        (1, "каждый час"),
+        (2, "раз в 2 часа"),
+        (11, "раз в 11 часов"),
+        (21, "раз в 21 час"),
+    ],
+)
+def test_format_period_line_every_hours(hours, expected) -> None:
+    assert (
+        format_period_line(schedule_type="every_hours", interval_hours=hours)
+        == expected
+    )
+
+
 def test_format_period_line_every_days() -> None:
     result = format_period_line(
         schedule_type="every_days",

@@ -12,6 +12,7 @@ const OPTIONS = {
   schedule_types: [
     ['once', 'Один раз', []],
     ['yearly_date', 'Каждый год', []],
+    ['every_hours', 'Интервал в часах', ['interval_hours']],
     ['every_days', 'Интервал в днях', ['interval_days']],
     ['every_week', 'Интервал в неделях', ['interval_weeks', 'day_of_week']],
     ['monthly_weekday', 'Месяц · день недели', ['month_week_number', 'day_of_week']],

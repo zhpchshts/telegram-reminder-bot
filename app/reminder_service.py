@@ -12,6 +12,7 @@ from app.constants import (
     COMPLETION_REMINDER_TEXT_MAX_LENGTH,
     LAST_DAY_OF_MONTH,
     MAX_INTERVAL_DAYS,
+    MAX_INTERVAL_HOURS,
     MAX_INTERVAL_WEEKS,
     REMINDER_KIND_TEXT,
     REMINDER_KIND_WEATHER,
@@ -44,8 +45,8 @@ from app.formatting import (
     format_reminder_read_data_for_list,
 )
 from app.reminder_mapping import build_reminder_read_data
-from app.reminder_models import ReminderCreateData, ReminderReadData
-from app.schedule_calculations import resolve_local_datetime
+from app.reminder_models import ReminderCreateData, ReminderReadData, hourly_fields
+from app.schedule_calculations import resolve_local_datetime, validate_hourly_window
 from app.scheduler import (
     build_reminder_trigger,
     format_next_run_line,
@@ -173,6 +174,30 @@ def validate_reminder_create_data(data: ReminderCreateData) -> None:
                 "reminder_text is too long for a completion reminder."
             )
 
+    if data.schedule_type == "every_hours":
+        validate_positive_int(
+            data.interval_hours, "interval_hours", maximum=MAX_INTERVAL_HOURS
+        )
+        validate_hourly_window(data.window_start, data.window_end)
+        if any(
+            field is not None
+            for field in (
+                data.interval_days,
+                data.interval_weeks,
+                data.day_of_week,
+                data.month_week_number,
+                data.month_day,
+            )
+        ):
+            raise ValueError("Calendar fields are not supported for every_hours.")
+        return
+
+    if any(
+        field is not None
+        for field in (data.interval_hours, data.window_start, data.window_end)
+    ):
+        raise ValueError("Hourly fields are only supported for every_hours.")
+
     if data.schedule_type == "once":
         return
 
@@ -238,6 +263,10 @@ def sort_reminders_by_next_run(
 
 def build_reminder_idempotency_hash(data: ReminderCreateData) -> str:
     request_payload = asdict(data)
+    if data.schedule_type != "every_hours":
+        # Keys stored before hourly schedules were introduced remain reusable.
+        for field in ("interval_hours", "window_start", "window_end"):
+            del request_payload[field]
     request_payload["start_at"] = data.start_at.isoformat()
     return sha256(
         json.dumps(
@@ -362,6 +391,7 @@ def create_scheduled_reminder(
     build_reminder_trigger(
         schedule_type=data.schedule_type,
         start_at=data.start_at,
+        **hourly_fields(data),
         interval_days=data.interval_days,
         interval_weeks=data.interval_weeks,
         day_of_week=data.day_of_week,
@@ -381,6 +411,7 @@ def create_scheduled_reminder(
         ),
         "schedule_type": data.schedule_type,
         "start_at": data.start_at,
+        **hourly_fields(data),
         "interval_days": data.interval_days,
         "interval_weeks": data.interval_weeks,
         "day_of_week": data.day_of_week,
@@ -423,6 +454,7 @@ def create_scheduled_reminder(
             chat_id=chat_id,
             schedule_type=data.schedule_type,
             start_at=data.start_at,
+            **hourly_fields(data),
             interval_days=data.interval_days,
             interval_weeks=data.interval_weeks,
             day_of_week=data.day_of_week,
@@ -491,6 +523,7 @@ def _update_active_reminder_for_chat(
     build_reminder_trigger(
         schedule_type=data.schedule_type,
         start_at=data.start_at,
+        **hourly_fields(data),
         interval_days=data.interval_days,
         interval_weeks=data.interval_weeks,
         day_of_week=data.day_of_week,
@@ -520,6 +553,7 @@ def _update_active_reminder_for_chat(
         ),
         schedule_type=data.schedule_type,
         start_at=data.start_at,
+        **hourly_fields(data),
         interval_days=data.interval_days,
         interval_weeks=data.interval_weeks,
         day_of_week=data.day_of_week,
@@ -553,6 +587,7 @@ def _update_active_reminder_for_chat(
             chat_id=chat_id,
             schedule_type=data.schedule_type,
             start_at=data.start_at,
+            **hourly_fields(data),
             interval_days=data.interval_days,
             interval_weeks=data.interval_weeks,
             day_of_week=data.day_of_week,
@@ -585,6 +620,7 @@ def _update_active_reminder_for_chat(
 def build_period_line_for_create_data(data: ReminderCreateData) -> str:
     period_kwargs = {
         "schedule_type": data.schedule_type,
+        **hourly_fields(data),
         "interval_days": data.interval_days,
         "interval_weeks": data.interval_weeks,
         "day_of_week": data.day_of_week,
@@ -621,7 +657,7 @@ def _build_created_reminder_lines(
     elif once:
         answer_lines.append(f"Напомню {next_run}.")
     else:
-        if first_run != next_run:
+        if first_run != next_run and data.window_start is None:
             answer_lines.append(f"Первое напоминание: {first_run}")
         answer_lines.append(f"Следующее напоминание: {next_run}")
     answer_lines.append(f"Часовой пояс — {data.timezone_name}.")

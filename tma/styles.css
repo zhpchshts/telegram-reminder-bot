@@ -558,9 +558,18 @@ h3 {
   align-items: end;
 }
 
-#start-at-fields.start-at-grid {
+#start-at-fields.start-at-grid,
+#hourly-window-fields {
   display: flex;
   flex-wrap: wrap;
+}
+
+#hourly-fields .auto-delete-title {
+  grid-column: 1 / 3;
+}
+
+#hourly-window-fields {
+  align-items: start;
 }
 
 /* At 16px, the native pickers need 170px + 8px + 136px on one row. */
@@ -568,7 +577,8 @@ h3 {
   flex: 2 1 max(170px, 10.625em);
 }
 
-#start-time-field {
+#start-time-field,
+#hourly-window-fields .compact-field {
   flex: 1 1 max(136px, 8.5em);
 }
 
@@ -592,7 +602,8 @@ h3 {
 }
 
 #start-at-fields .compact-field input[type="date"],
-#start-at-fields .compact-field input[type="time"] {
+#start-at-fields .compact-field input[type="time"],
+#hourly-window-fields input {
   min-width: 0;
 }
 

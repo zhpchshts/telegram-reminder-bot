@@ -1,9 +1,146 @@
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.schedule_calculations import resolve_local_datetime
+from app.schedule_calculations import resolve_local_datetime, validate_hourly_window
+
+
+def _next_interval_time(
+    start: datetime, interval: timedelta, now: datetime
+) -> datetime:
+    # Exact calendar arithmetic avoids timestamp rounding on long intervals.
+    elapsed = max(now - start, timedelta())
+    count, remainder = divmod(elapsed, interval)
+    return start + (count + bool(remainder)) * interval
+
+
+def _search_start(
+    previous_fire_time: datetime | None, now: datetime
+) -> datetime | None:
+    if previous_fire_time is None:
+        return now.astimezone(timezone.utc)
+    # Advance from the previous occurrence, even when now is much later:
+    # APScheduler and startup recovery enumerate missed occurrences.
+    previous_utc = previous_fire_time.astimezone(timezone.utc)
+    if previous_utc == datetime.max.replace(tzinfo=timezone.utc):
+        return None
+    return previous_utc + timedelta(microseconds=1)
+
+
+def iter_hourly_window_times(
+    interval_hours: int, window_start: str, window_end: str
+) -> Iterator[time]:
+    """Yield nominal wall times in the inclusive daily window."""
+    start, end = time.fromisoformat(window_start), time.fromisoformat(window_end)
+    for hour in range(start.hour, end.hour + 1, interval_hours):
+        slot = time(hour, start.minute)
+        if slot <= end:
+            yield slot
+
+
+@dataclass(frozen=True, slots=True)
+class _HourlyReminderTrigger(BaseTrigger):
+    start_utc: datetime
+    interval: timedelta
+    timezone: ZoneInfo
+    slots: tuple[time, ...]
+    window_end: time | None
+
+    def get_next_fire_time(
+        self, previous_fire_time: datetime | None, now: datetime
+    ) -> datetime | None:
+        lower_bound = _search_start(previous_fire_time, now)
+        if lower_bound is None:
+            return None
+
+        try:
+            if self.window_end is None:
+                # Use elapsed hours across midnight and both DST transitions.
+                candidate = _next_interval_time(
+                    self.start_utc, self.interval, lower_bound
+                )
+                return candidate.astimezone(self.timezone)
+
+            lower_bound = max(lower_bound, self.start_utc)
+            day = lower_bound.astimezone(self.timezone).date()
+            while True:
+                for slot in self.slots:
+                    candidate = resolve_local_datetime(
+                        datetime.combine(day, slot), self.timezone
+                    )
+                    # A DST gap can shift a slot beyond the end of the window.
+                    if candidate.date() != day or candidate.time() > self.window_end:
+                        break
+                    if candidate.astimezone(timezone.utc) >= lower_bound:
+                        return candidate
+                day += timedelta(days=1)
+        except OverflowError:
+            return None
+
+
+def build_hourly_trigger(
+    *,
+    start_at: datetime,
+    interval_hours: int | None,
+    window_start: str | None,
+    window_end: str | None,
+    job_timezone: ZoneInfo,
+) -> BaseTrigger:
+    if interval_hours is None or interval_hours < 1:
+        raise ValueError("interval_hours must be greater than or equal to 1.")
+    validate_hourly_window(window_start, window_end)
+    slots = ()
+    if window_start is not None and window_end is not None:
+        slots = tuple(
+            iter_hourly_window_times(interval_hours, window_start, window_end)
+        )
+    return _HourlyReminderTrigger(
+        start_utc=resolve_local_datetime(start_at, job_timezone).astimezone(
+            timezone.utc
+        ),
+        interval=timedelta(hours=interval_hours),
+        timezone=job_timezone,
+        slots=slots,
+        window_end=time.fromisoformat(window_end) if window_end is not None else None,
+    )
+
+
+def is_current_hourly_occurrence(
+    *,
+    scheduled_for_utc: datetime,
+    now: datetime,
+    timezone_name: str,
+    interval_hours: int | None,
+    window_start: str | None,
+    window_end: str | None,
+) -> bool:
+    """An old retry or completion repeat must not compete with the next slot."""
+    if interval_hours is None:
+        return True
+    if window_start is None:
+        return now - scheduled_for_utc < timedelta(hours=interval_hours)
+
+    zone = ZoneInfo(timezone_name)
+    local_now = now.astimezone(zone)
+    scheduled = scheduled_for_utc.astimezone(zone)
+    if local_now.date() != scheduled.date() or not (
+        window_start <= local_now.strftime("%H:%M") <= window_end
+    ):
+        return False
+
+    trigger = build_hourly_trigger(
+        start_at=scheduled,
+        interval_hours=interval_hours,
+        window_start=window_start,
+        window_end=window_end,
+        job_timezone=zone,
+    )
+    following = trigger.get_next_fire_time(scheduled_for_utc, now)
+    return following is None or following.astimezone(timezone.utc) > now
 
 
 class CalendarReminderTrigger(BaseTrigger):
@@ -23,17 +160,13 @@ class CalendarReminderTrigger(BaseTrigger):
         if not isinstance(self.calendar_trigger, IntervalTrigger):
             return self.calendar_trigger.get_next_fire_time(previous, now)
 
-        # Reminder intervals have no jitter. Exact calendar arithmetic avoids
-        # the timestamp rounding/overflow of APScheduler's interval trigger.
         trigger = self.calendar_trigger
         try:
             if previous is not None:
                 candidate = previous + trigger.interval
             else:
-                elapsed = max(now - trigger.start_date, timedelta())
-                count, remainder = divmod(elapsed, trigger.interval)
-                candidate = (
-                    trigger.start_date + (count + bool(remainder)) * trigger.interval
+                candidate = _next_interval_time(
+                    trigger.start_date, trigger.interval, now
                 )
         except OverflowError:
             return None
@@ -46,15 +179,9 @@ class CalendarReminderTrigger(BaseTrigger):
         previous_fire_time: datetime | None,
         now: datetime,
     ) -> datetime | None:
-        if previous_fire_time is None:
-            lower_bound = now.astimezone(timezone.utc)
-        else:
-            # Advance from the previous occurrence, even when now is much later:
-            # APScheduler and startup recovery enumerate missed occurrences.
-            previous_utc = previous_fire_time.astimezone(timezone.utc)
-            if previous_utc == datetime.max.replace(tzinfo=timezone.utc):
-                return None
-            lower_bound = previous_utc + timedelta(microseconds=1)
+        lower_bound = _search_start(previous_fire_time, now)
+        if lower_bound is None:
+            return None
 
         try:
             local_date = lower_bound.astimezone(self.timezone).date()

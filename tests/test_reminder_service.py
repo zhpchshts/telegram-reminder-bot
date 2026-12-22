@@ -988,6 +988,20 @@ def test_create_scheduled_reminder_deactivates_row_when_scheduling_fails(
     assert cleared_ids == [42]
 
 
+def test_idempotency_hash_preserves_pre_hourly_request_keys() -> None:
+    data = ReminderCreateData(
+        reminder_text="Test",
+        schedule_type="every_days",
+        start_at=datetime(2099, 1, 1, 9, 0),
+        timezone_name="Europe/London",
+        interval_days=1,
+    )
+    # Computed with the original ReminderCreateData before adding hourly fields.
+    assert reminder_service_module.build_reminder_idempotency_hash(data) == (
+        "0c1332e8a0e797ea10c193f4148e37b8158d4abb68a760f92c162c39b9a5ccd6"
+    )
+
+
 def test_idempotency_hash_distinguishes_timezones_with_same_initial_offset() -> None:
     data = ReminderCreateData(
         reminder_text="Проверить релиз",

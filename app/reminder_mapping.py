@@ -100,6 +100,11 @@ def build_reminder_read_data(reminder: Any) -> ReminderReadData:
             get_optional_row_value(reminder, "awaiting_completion")
         ),
         revision=(get_optional_int(get_optional_row_value(reminder, "revision")) or 1),
+        interval_hours=get_optional_int(
+            get_optional_row_value(reminder, "interval_hours")
+        ),
+        window_start=get_optional_str(get_optional_row_value(reminder, "window_start")),
+        window_end=get_optional_str(get_optional_row_value(reminder, "window_end")),
         interval_days=get_optional_int(reminder["interval_days"]),
         interval_weeks=get_optional_int(reminder["interval_weeks"]),
         day_of_week=get_optional_str(reminder["day_of_week"]),

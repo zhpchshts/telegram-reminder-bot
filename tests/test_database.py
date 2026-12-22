@@ -194,6 +194,7 @@ def test_init_db_creates_database_file(monkeypatch, tmp_path) -> None:
 
     assert "delivery_tracking_started_at_utc" in reminder_columns
     assert "last_handled_scheduled_for_utc" in reminder_columns
+    assert {"interval_hours", "window_start", "window_end"} <= reminder_columns
     assert "requires_completion" in reminder_columns
     assert "repeat_interval_minutes" in reminder_columns
     assert "revision" in reminder_columns
@@ -2170,6 +2171,67 @@ def test_mark_reminder_as_missed_hides_it_from_active(monkeypatch, tmp_path) -> 
     assert database.get_all_active_reminders() == []
 
 
+@pytest.mark.parametrize("idempotent", [False, True])
+def test_hourly_schedule_is_stored_updated_and_cleared(
+    monkeypatch, tmp_path, idempotent
+) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    common = {
+        "chat_id": 100,
+        "reminder_text": "Перерыв",
+        "start_at": datetime(2099, 6, 8, 9, 15),
+        "timezone": "Asia/Yekaterinburg",
+    }
+    hourly = {
+        "schedule_type": "every_hours",
+        "interval_hours": 3,
+        "window_start": "09:15",
+        "window_end": "18:45",
+    }
+    if idempotent:
+        reminder_id, created, _status = database.create_reminder_idempotently_in_db(
+            **common,
+            **hourly,
+            client_request_id="hourly-request",
+            client_request_hash="hourly-hash",
+        )
+        assert created
+    else:
+        reminder_id = database.create_reminder_in_db(**common, **hourly)
+
+    database.init_db()
+    reminder = database.get_active_reminder_from_db(reminder_id)
+    assert {key: reminder[key] for key in hourly} == hourly
+    assert reminder["interval_days"] is None
+
+    assert database.update_reminder_in_db(
+        **common,
+        reminder_id=reminder_id,
+        expected_revision=1,
+        schedule_type="every_hours",
+        interval_hours=2,
+        window_start="08:15",
+        window_end="16:30",
+    )
+    reminder = database.get_reminder_from_db(reminder_id)
+    assert reminder["interval_hours"] == 2
+    assert reminder["window_start"] == "08:15"
+    assert reminder["window_end"] == "16:30"
+
+    assert database.update_reminder_in_db(
+        **common,
+        reminder_id=reminder_id,
+        expected_revision=2,
+        schedule_type="every_days",
+        interval_days=1,
+    )
+    reminder = database.get_active_reminder_for_chat(reminder_id, 100)
+    assert reminder["interval_hours"] is None
+    assert reminder["window_start"] is None
+    assert reminder["window_end"] is None
+    assert reminder["interval_days"] == 1
+
+
 def test_create_every_days_reminder_stores_interval_days(monkeypatch, tmp_path) -> None:
     use_test_db(monkeypatch, tmp_path)
 
@@ -2857,6 +2919,11 @@ def test_init_db_migrates_existing_reminders_and_creates_deletion_queue(
 
     assert reminder is not None
     assert reminder["text"] == "Существующее напоминание"
+    assert reminder["schedule_type"] == "every_days"
+    assert reminder["interval_days"] == 1
+    assert reminder["interval_hours"] is None
+    assert reminder["window_start"] is None
+    assert reminder["window_end"] is None
     assert reminder["delete_after_two_days"] == 0
     assert reminder["delivery_tracking_started_at_utc"] is not None
     assert (

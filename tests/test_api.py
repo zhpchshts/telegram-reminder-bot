@@ -151,6 +151,7 @@ def test_get_tma_bootstrap_returns_response(
     assert [option.value for option in result.reminder_options.schedule_types] == [
         "once",
         "yearly_date",
+        "every_hours",
         "every_days",
         "every_week",
         "monthly_weekday",

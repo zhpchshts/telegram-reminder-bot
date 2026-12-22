@@ -258,6 +258,101 @@ def test_reentry_for_active_occurrence_only_repairs_watermark(
     assert watermark == "2026-07-18T08:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    ("window", "delay", "should_repeat"),
+    [
+        (("08:00", "10:00"), timedelta(minutes=30), True),
+        (("08:00", "09:10"), timedelta(minutes=30), False),
+        (("08:00", "10:00"), timedelta(hours=1), False),
+        (("08:00", "10:00"), timedelta(days=1), False),
+        ((None, None), timedelta(hours=1), False),
+    ],
+)
+def test_hourly_completion_repeats_stop_outside_current_slot_and_keep_button(
+    publication_clock, window, delay, should_repeat
+):
+    database_module.init_db()
+    first = publication_clock.current.replace(minute=0)
+    publication_clock.current = first
+    reminder_id = create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=first,
+        timezone="UTC",
+        interval_hours=1,
+        window_start=window[0],
+        window_end=window[1],
+        requires_completion=True,
+        repeat_interval_minutes=30,
+    )
+    bot = FakeBot()
+    bot.sent_at = first
+    reminder = build_reminder_read_data(get_active_reminder_from_db(reminder_id))
+    assert (
+        asyncio.run(deliver_completion_occurrence(bot, reminder, first, "Перерыв"))
+        == "sent"
+    )
+    publication_clock.current = bot.sent_at = first + delay
+    asyncio.run(process_due_completion_occurrences(bot))
+    assert len(bot.sent) == (2 if should_repeat else 1)
+    with database_module.get_connection() as connection:
+        row = connection.execute(
+            "SELECT * FROM reminder_completion_occurrences"
+        ).fetchone()
+    assert row["status"] == "active"
+    assert (row["next_repeat_at_utc"] is not None) == should_repeat
+    result = complete_completion_occurrence(
+        occurrence_id=row["id"],
+        chat_id=100,
+        callback_message_id=row["current_message_id"],
+        callback_message_sent_at=datetime.fromisoformat(
+            row["current_message_sent_at_utc"]
+        ),
+        user_id=200,
+        display_name="Участник",
+        completed_at=publication_clock.current,
+    )
+    assert result["outcome"] == "completed"
+
+
+def test_overdue_pending_hourly_completion_is_not_sent_at_night(publication_clock):
+    database_module.init_db()
+    first = publication_clock.current.replace(minute=0)
+    reminder_id = create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=first,
+        timezone="UTC",
+        interval_hours=1,
+        window_start="08:00",
+        window_end="09:00",
+        requires_completion=True,
+        repeat_interval_minutes=30,
+    )
+    claim = claim_completion_occurrence_delivery(
+        reminder_id=reminder_id,
+        expected_revision=1,
+        scheduled_for_utc=first,
+        rendered_text="Перерыв",
+        claim_token="hourly",
+        now=first,
+        stale_before=first - timedelta(minutes=2),
+    )
+    assert claim["outcome"] == "claimed"
+    publication_clock.current = first + timedelta(hours=3)
+    bot = FakeBot()
+    asyncio.run(process_due_completion_occurrences(bot))
+    assert bot.sent == []
+    with database_module.get_connection() as connection:
+        row = connection.execute(
+            "SELECT status FROM reminder_completion_occurrences"
+        ).fetchone()
+    assert row["status"] == "superseded"
+    assert get_active_reminder_from_db(reminder_id) is not None
+
+
 def test_reentry_for_completed_once_occurrence_repairs_parent_state(
     monkeypatch, tmp_path
 ) -> None:

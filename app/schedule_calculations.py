@@ -1,9 +1,22 @@
 import calendar
 from datetime import datetime, timedelta, timezone as datetime_timezone, tzinfo
+import re
 from zoneinfo import ZoneInfo
 
 from app.constants import LAST_DAY_OF_MONTH, VALID_WEEKDAYS
 from app.reminder_models import ReminderReadData
+
+
+def validate_hourly_window(window_start: str | None, window_end: str | None) -> None:
+    if window_start is None and window_end is None:
+        return
+    for value in (window_start, window_end):
+        if not isinstance(value, str) or not re.fullmatch(
+            r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value
+        ):
+            raise ValueError("window_start and window_end must both be HH:MM.")
+    if window_start >= window_end:
+        raise ValueError("window_start must be earlier than window_end.")
 
 
 def resolve_local_datetime(
@@ -81,6 +94,9 @@ def get_equivalent_occurrence_times(
     The result is symmetric so a durable retry and a new scheduler callback
     reuse the same claim. No stored reminder or delivery fields are changed.
     """
+    if reminder.schedule_type == "every_hours":
+        # Hourly schedules have no legacy calendar keys, even during a fold.
+        return ()
     zone = ZoneInfo(reminder.timezone_name)
     anchor = reminder.start_at
     if anchor.tzinfo is None:

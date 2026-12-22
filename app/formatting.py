@@ -10,7 +10,7 @@ from app.constants import (
     WEEKDAY_NAMES_RU_PLURAL,
     WEEKDAY_NAMES_RU_SINGLE,
 )
-from app.reminder_models import ReminderReadData
+from app.reminder_models import ReminderReadData, hourly_fields
 
 
 def format_datetime_ru(
@@ -39,6 +39,9 @@ def _interval_unit(count: int, singular: str, few: str, many: str) -> str:
 def format_period_line(
     *,
     schedule_type: str,
+    interval_hours: int | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
     interval_days: int | None = None,
     interval_weeks: int | None = None,
     day_of_week: str | None = None,
@@ -48,6 +51,15 @@ def format_period_line(
 ) -> str:
     if schedule_type == "once":
         return "один раз"
+
+    if schedule_type == "every_hours" and interval_hours is not None:
+        unit = _interval_unit(interval_hours, "час", "часа", "часов")
+        period = (
+            "каждый час" if interval_hours == 1 else f"раз в {interval_hours} {unit}"
+        )
+        if window_start is not None:
+            return f"{period} с {window_start} до {window_end}"
+        return period
 
     if schedule_type == "every_days" and interval_days is not None:
         if interval_days == 1:
@@ -113,6 +125,7 @@ def format_reminder_read_data_for_list(
     period = html.escape(
         format_period_line(
             schedule_type=reminder.schedule_type,
+            **hourly_fields(reminder),
             interval_days=reminder.interval_days,
             interval_weeks=reminder.interval_weeks,
             day_of_week=reminder.day_of_week,
@@ -139,10 +152,11 @@ def format_reminder_read_data_for_list(
             period += f"\nДо выполнения — {repeat}"
     timezone_name = html.escape(reminder.timezone_name)
 
+    start_label = "Начало расписания" if reminder.window_start else "Первое напоминание"
     return (
         f"<b>{reminder_text}</b>\n"
         f"{next_run}\n"
         f"Повтор: {period}\n"
-        f"Первое напоминание: {first_run}\n"
+        f"{start_label}: {first_run}\n"
         f"<code>{timezone_name}</code> · Номер <code>{reminder.id}</code>"
     )

@@ -365,6 +365,104 @@ def test_schedule_every_days_reminder_registers_selected_calendar_interval(monke
     assert job["id"] == "2"
 
 
+@pytest.mark.parametrize(
+    ("start", "hours", "first", "following"),
+    [
+        ("2026-07-01T21:15", 5, "21:15+02:00", "2026-07-02T02:15+02:00"),
+        ("2026-03-29T01:30", 1, "01:30+01:00", "2026-03-29T03:30+02:00"),
+        ("2026-03-29T02:30", 1, "03:00+02:00", "2026-03-29T04:00+02:00"),
+        ("2026-10-25T02:30", 1, "02:30+02:00", "2026-10-25T02:30+01:00"),
+    ],
+)
+def test_hourly_interval_keeps_elapsed_hours_over_midnight_and_dst(
+    start, hours, first, following
+) -> None:
+    selected = datetime.fromisoformat(start)
+    fields = {
+        "schedule_type": "every_hours",
+        "start_at": selected,
+        "timezone_name": "Europe/Berlin",
+        "interval_hours": hours,
+    }
+    trigger = scheduler_module.build_reminder_trigger(**fields)
+    initial = trigger.get_next_fire_time(
+        None, selected.replace(tzinfo=timezone.utc) - timedelta(days=1)
+    )
+    assert initial.isoformat(timespec="minutes") == f"{selected.date()}T{first}"
+    second = trigger.get_next_fire_time(initial, initial + timedelta(days=1))
+    assert second.isoformat(timespec="minutes") == following
+    assert second.astimezone(timezone.utc) - initial.astimezone(timezone.utc) == (
+        timedelta(hours=hours)
+    )
+    preview = scheduler_module.get_next_run_at_for_schedule(
+        **fields, now=initial.astimezone(timezone.utc) + timedelta(microseconds=1)
+    )
+    assert preview.isoformat(timespec="minutes") == following
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (
+            "06:00",
+            "22:00",
+            ["01 08:30", "01 12:30", "01 16:30", "01 20:30", "02 08:30"],
+        ),
+        ("11:00", "20:30", ["01 12:30", "01 16:30", "01 20:30", "02 08:30"]),
+        ("16:30", "20:29", ["01 16:30", "02 08:30"]),
+        ("22:01", "22:00", ["02 08:30", "02 12:30"]),
+    ],
+)
+def test_hourly_window_uses_local_slots_and_restarts_each_day(
+    start, end, expected
+) -> None:
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type="every_hours",
+        start_at=datetime.fromisoformat(f"2026-07-01T{start}"),
+        timezone_name="Asia/Yekaterinburg",
+        interval_hours=4,
+        window_start="08:30",
+        window_end=end,
+    )
+    now = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    previous = None
+    for slot in expected:
+        previous = trigger.get_next_fire_time(previous, now)
+        assert previous.strftime("%d %H:%M") == slot
+        assert previous.tzinfo == ZoneInfo("Asia/Yekaterinburg")
+
+
+@pytest.mark.parametrize(
+    ("start", "window_start", "window_end", "first", "following"),
+    [
+        ("2026-03-29", "02:30", "04:30", "29 03:00+0200", "29 03:30+0200"),
+        ("2026-03-29", "02:00", "04:00", "29 03:00+0200", "29 04:00+0200"),
+        ("2026-03-29", "02:15", "02:45", "30 02:15+0200", "31 02:15+0200"),
+        ("2026-10-25", "02:30", "04:30", "25 02:30+0200", "25 03:30+0100"),
+    ],
+)
+def test_hourly_window_resolves_dst_without_duplicates_or_out_of_range_times(
+    start, window_start, window_end, first, following
+) -> None:
+    selected = datetime.fromisoformat(start)
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type="every_hours",
+        start_at=selected,
+        timezone_name="Europe/Berlin",
+        interval_hours=1,
+        window_start=window_start,
+        window_end=window_end,
+    )
+    initial = trigger.get_next_fire_time(None, selected.replace(tzinfo=timezone.utc))
+    assert initial.strftime("%d %H:%M%z") == first
+    second = trigger.get_next_fire_time(initial, initial)
+    assert second.strftime("%d %H:%M%z") == following
+    after_restart = trigger.get_next_fire_time(
+        None, initial.astimezone(timezone.utc) + timedelta(seconds=1)
+    )
+    assert after_restart.isoformat() == second.isoformat()
+
+
 def test_reconciler_only_replaces_missing_or_stale_revision_job(monkeypatch) -> None:
     database_module.init_db()
 
@@ -801,6 +899,92 @@ def test_get_latest_unhandled_run_at_includes_occurrence_due_now(
     assert scheduler_module.get_latest_unhandled_run_at(reminder, now=now) == now
 
 
+def test_hourly_window_restart_at_night_schedules_next_morning(
+    monkeypatch, tmp_path, scheduler_clock
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    scheduler = FakeScheduler()
+    monkeypatch.setattr(scheduler_module, "scheduler", scheduler)
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        interval_hours=4,
+        window_start="08:00",
+        window_end="22:00",
+        start_at=datetime(2026, 7, 18, 17, 0),
+        timezone="Asia/Yekaterinburg",
+    )
+    bot = FakeBot()
+    scheduler_clock.current = datetime.fromisoformat("2026-07-18T18:00:00Z")
+    asyncio.run(scheduler_module.restore_active_reminders(bot))
+    assert bot.messages == []
+    [job] = [entry for entry in scheduler.jobs if entry["id"] == str(reminder_id)]
+    next_morning = datetime.fromisoformat("2026-07-19T08:00:00+05:00")
+    assert job["next_run_time"] == next_morning
+    assert job["trigger"].get_next_fire_time(next_morning, next_morning) == (
+        next_morning + timedelta(hours=4)
+    )
+    scheduler_clock.current = bot.sent_at = next_morning.astimezone(timezone.utc)
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert [message["text"] for message in bot.messages] == ["Перерыв"]
+
+
+def test_hourly_recovery_keeps_phase_after_a_long_outage() -> None:
+    start = datetime(2000, 1, 1, 9, 15, tzinfo=timezone.utc)
+    reminder = replace(
+        build_reminder_data(
+            schedule_type="every_hours",
+            interval_days=None,
+            start_at=start,
+            tracking_started_at=start,
+        ),
+        interval_hours=5,
+    )
+    due = start + timedelta(hours=5 * 100_001)
+    now = due + timedelta(minutes=40)
+    assert scheduler_module.get_latest_unhandled_run_at(reminder, now=now) == due
+    handled = replace(reminder, last_handled_scheduled_for_utc=due)
+    assert scheduler_module.get_latest_unhandled_run_at(handled, now=now) is None
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(
+            replace(reminder, delivery_resumed_at_utc=due), now=now
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("local_now", "expected"),
+    [
+        ("07:59:59", None),
+        ("08:00:00", "08:00"),
+        ("19:45:00", "16:00"),
+        ("20:00:59", "20:00"),
+        ("20:01:00", None),
+        ("23:59:59", None),
+    ],
+)
+def test_hourly_catchup_only_inside_current_local_window(local_now, expected):
+    reminder = replace(
+        build_reminder_data(
+            schedule_type="every_hours",
+            interval_days=None,
+            timezone_name="Asia/Yekaterinburg",
+        ),
+        interval_hours=4,
+        window_start="08:00",
+        window_end="20:00",
+    )
+    now = datetime.fromisoformat(f"2026-07-20T{local_now}+05:00")
+    due = scheduler_module.get_latest_unhandled_run_at(reminder, now=now)
+    assert due == (
+        datetime.fromisoformat(f"2026-07-20T{expected}+05:00") if expected else None
+    )
+
+
 def test_get_latest_unhandled_run_at_handles_dst() -> None:
     reminder = build_reminder_data(
         schedule_type="every_days",
@@ -1016,6 +1200,11 @@ def test_calendar_intervals_keep_local_time_and_original_phase(
 @pytest.mark.parametrize(
     ("schedule_type", "fields"),
     [
+        ("every_hours", {"interval_hours": 24}),
+        (
+            "every_hours",
+            {"interval_hours": 4, "window_start": "09:00", "window_end": "12:00"},
+        ),
         ("every_days", {"interval_days": 1}),
         ("every_week", {"interval_weeks": 1}),
         ("monthly_day", {"month_day": 31}),
@@ -1991,6 +2180,95 @@ def test_revision_change_during_send_cannot_close_new_revision(
             "SELECT status FROM reminder_delivery_occurrences"
         ).fetchone()
     assert occurrence["status"] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    ("delay", "expected_count"),
+    [
+        (timedelta(minutes=5), 1),
+        (timedelta(hours=1), 1),
+        (timedelta(hours=2), 0),
+        (timedelta(days=1), 1),
+    ],
+)
+def test_hourly_worker_retries_only_current_slot(
+    monkeypatch, tmp_path, scheduler_clock, delay, expected_count
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    monkeypatch.setattr(scheduler_module, "scheduler", FakeScheduler())
+    first = scheduler_clock.current
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        interval_hours=1,
+        window_start="12:00",
+        window_end="13:00",
+        start_at=first,
+        timezone="UTC",
+    )
+    bot = FakeBot()
+    with monkeypatch.context() as scoped:
+
+        async def fail_first_attempt(**kwargs):
+            raise TelegramRetryAfter(
+                method=SendMessage(chat_id=100, text="Перерыв"),
+                message="Too Many Requests",
+                retry_after=120,
+            )
+
+        scoped.setattr(bot, "send_message", fail_first_attempt)
+        asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    scheduler_clock.current = bot.sent_at = first + delay
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert len(bot.messages) == expected_count
+    with database_module.get_connection() as connection:
+        row = connection.execute(
+            "SELECT status FROM reminder_delivery_occurrences WHERE scheduled_for_utc = ?",
+            (first.isoformat(),),
+        ).fetchone()
+    assert row["status"] == ("sent" if delay < timedelta(hours=1) else "skipped")
+    if expected_count:
+        saved = database_module.get_active_reminder_from_db(reminder_id)
+        assert (
+            saved["last_handled_scheduled_for_utc"]
+            == bot.sent_at.replace(minute=0).isoformat()
+        )
+
+
+def test_hourly_weather_does_not_send_if_window_closes_during_preparation(
+    monkeypatch, tmp_path, scheduler_clock
+):
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_kind=REMINDER_KIND_WEATHER,
+        reminder_text="Екатеринбург",
+        schedule_type="every_hours",
+        interval_hours=1,
+        window_start="11:00",
+        window_end="12:00",
+        start_at=scheduler_clock.current,
+        timezone="UTC",
+    )
+
+    def prepare_report(*args):
+        scheduler_clock.current += timedelta(minutes=1)
+        return "Прогноз"
+
+    monkeypatch.setattr(scheduler_module, "build_reminder_message", prepare_report)
+    bot = FakeBot()
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    assert not bot.messages
+    with database_module.get_connection() as connection:
+        assert (
+            connection.execute(
+                "SELECT status FROM reminder_delivery_occurrences"
+            ).fetchone()["status"]
+            == "skipped"
+        )
 
 
 def test_retry_after_is_persisted_and_worker_retries_delivery(

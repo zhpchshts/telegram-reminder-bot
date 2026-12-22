@@ -15,6 +15,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from app.calendar_trigger import is_current_hourly_occurrence
 from app.constants import (
     COMPLETION_MESSAGE_SUFFIX,
     COMPLETION_PUBLICATION_MAX_ATTEMPTS,
@@ -36,6 +37,7 @@ from app.database import (
     replace_active_completion_message,
     reschedule_completion_publication,
     reschedule_completion_occurrence_after_error,
+    stop_completion_repeats_outside_window,
 )
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData
@@ -261,6 +263,20 @@ async def deliver_completion_occurrence(
         return outcome
 
     occurrence_id = int(claim["occurrence_id"])
+    if reminder.interval_hours is not None and not is_current_hourly_occurrence(
+        scheduled_for_utc=scheduled_for_utc,
+        now=datetime.now(timezone.utc),
+        timezone_name=reminder.timezone_name,
+        interval_hours=reminder.interval_hours,
+        window_start=reminder.window_start,
+        window_end=reminder.window_end,
+    ):
+        await asyncio.to_thread(
+            stop_completion_repeats_outside_window,
+            occurrence_id=occurrence_id,
+            expected_message_id=None,
+        )
+        return "outside_window"
     LOGGER.info(
         "Completion occurrence delivery claimed: reminder_id=%s occurrence_id=%s scheduled_for=%s recovery=%s",
         reminder.id,
@@ -373,6 +389,23 @@ async def repeat_active_occurrence(bot: Bot, occurrence) -> None:
             "Completion repeat skipped after state recheck: occurrence_id=%s expected_message_id=%s",
             occurrence_id,
             old_message_id,
+        )
+        return
+
+    if occurrence[
+        "parent_interval_hours"
+    ] is not None and not is_current_hourly_occurrence(
+        scheduled_for_utc=parse_utc_datetime(occurrence["scheduled_for_utc"]),
+        now=datetime.now(timezone.utc),
+        timezone_name=occurrence["parent_timezone"],
+        interval_hours=occurrence["parent_interval_hours"],
+        window_start=occurrence["parent_window_start"],
+        window_end=occurrence["parent_window_end"],
+    ):
+        await asyncio.to_thread(
+            stop_completion_repeats_outside_window,
+            occurrence_id=occurrence_id,
+            expected_message_id=old_message_id,
         )
         return
 

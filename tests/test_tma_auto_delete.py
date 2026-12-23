@@ -19,8 +19,9 @@ def test_auto_delete_switch_has_isolated_checkbox_styles() -> None:
     assert (
         ".auto-delete-switch input:focus-visible + .auto-delete-switch-track" in styles
     )
-    assert ".auto-delete-help:hover .auto-delete-tooltip" in styles
-    assert ".auto-delete-help:focus-within .auto-delete-tooltip" in styles
+    assert ".auto-delete-help:hover .auto-delete-tooltip" not in styles
+    assert ".auto-delete-help[data-open] .auto-delete-tooltip" in styles
+    assert 'showTooltip(help, "focus")' in read_tma_asset("app.js")
 
 
 def test_tma_request_edit_reset_and_card_support_auto_delete() -> None:

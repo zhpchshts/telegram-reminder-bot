@@ -9,7 +9,8 @@
 ```text
 Runtime: Docker Compose
 Container: telegram-reminder-bot
-Image: telegram-reminder-bot:latest
+Image: ghcr.io/zhpchshts/telegram-reminder-bot@sha256:<digest>
+Local recovery tags: telegram-reminder-bot:latest, telegram-reminder-bot:rollback
 Database: SQLite, persistent bind mount ./data -> /data
 Bot mode: long polling
 HTTP API: FastAPI / Uvicorn
@@ -124,11 +125,76 @@ Frontend-only deploy не поддерживается. Файлы `tma/` коп
 поэтому любое изменение `tma/app.js`, `tma/styles.css` или `tma/index.html`
 требует полного deploy.
 
-Это сохраняет одну совместимую версию API и Mini App: `git pull` не меняет
+Это сохраняет одну совместимую версию API и Mini App. Обновление репозитория не меняет
 статику работающего контейнера, а новый backend и новые assets становятся
 доступны вместе при пересоздании контейнера. В частности, frontend с
 `expected_revision` и `Idempotency-Key` не должен преждевременно работать со
 старым backend без этих гарантий.
+
+## Сборка и публикация в GHCR
+
+При push в `main` по путям из [backend.yml](.github/workflows/backend.yml)
+или ручном запуске **Backend checks** для `main` GitHub Actions собирает образ
+один раз. Задание `backend` проверяет Compose, запускает Ruff и pytest в образе
+и на runner. Параллельно [frontend.yml](.github/workflows/frontend.yml)
+запускает браузерные сценарии. В pull request проверки сохраняют раздельные
+фильтры путей, публикация отключена.
+
+Только после успеха обеих проверок задание `publish` загружает архив образа
+из этого же запуска, сверяет локальный ID с результатом сборки и публикует
+образ с тегом `sha-<полный SHA коммита>`. Право `packages: write` есть только
+у этого задания. Для входа используется временный `GITHUB_TOKEN`. Если пакет
+уже существует, проверьте доступ репозитория к нему в настройках пакета.
+Архив Actions хранится один день. Для повторной публикации после его удаления
+нужно заново запустить весь workflow.
+
+В **Summary** и в логе `publish` указаны коммит, ссылка на образ и команда
+с digest манифеста из ответа GHCR. Берите команду из успешного запуска
+для нужного коммита. Один и тот же тег при повторной сборке может указывать
+на другой образ. Локальный ID Docker и контрольная сумма архива для деплоя
+не подходят. Публикация сама по себе не меняет VPS.
+
+## Подготовка VPS перед первым деплоем из GHCR
+
+1. Проверьте доступ VPS к `ghcr.io` по HTTPS и совместимость платформы
+   с образом CI (`linux/amd64`). Убедитесь, что Docker Compose поддерживает
+   `config --images` и `up --no-build --pull never`.
+2. По умолчанию новый пакет GHCR приватный. Для чтения нужен доступ к пакету
+   у аккаунта GitHub и токен classic с `read:packages`. Под пользователем,
+   который будет выполнять деплой, запустите `docker login ghcr.io -u USERNAME`
+   и введите токен в скрытом приглашении. Для публичного пакета вход не нужен.
+   Храните доступ в менеджере учётных данных Docker. Не передавайте токен
+   в параметрах команд, чате или файлах приложения.
+   См. [документацию GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+3. Сверьте установленный скрипт с эталоном из **выбранного коммита**.
+   Старая версия игнорирует аргумент digest и пытается собрать образ на VPS.
+   Если установленный файл отличается, проверьте локальные изменения и способ
+   установки. Для обычной копии файла после проверки используйте команды ниже.
+   Повторяйте сверку при изменении `scripts/deploy-docker.sh`.
+
+Выполнять в Bash на VPS с правами root. Подставьте полный SHA из успешного
+запуска CI. Команды получают скрипт без переключения рабочей ветки.
+
+```bash
+(
+  set -euo pipefail
+  cd /opt/telegram-reminder-bot
+  revision='<полный SHA коммита из CI>'
+  [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+  runuser -u reminderbot -- git fetch --no-tags origin main
+  runuser -u reminderbot -- git merge-base --is-ancestor "$revision" FETCH_HEAD
+  runuser -u reminderbot -- git merge-base --is-ancestor HEAD "$revision"
+  target=/opt/deploy-telegram-reminder-bot.sh
+  test ! -L "$target"
+  candidate="$(mktemp)"
+  trap 'rm -f -- "$candidate"' EXIT
+  runuser -u reminderbot -- git show "$revision:scripts/deploy-docker.sh" > "$candidate"
+  test -s "$candidate"
+  bash -n "$candidate"
+  install -o root -g root -m 0755 "$candidate" "$target"
+  cmp "$candidate" "$target"
+)
+```
 
 ## Полный deploy
 
@@ -142,23 +208,37 @@ Frontend-only deploy не поддерживается. Файлы `tma/` коп
 * runtime-настройки;
 * структура базы или миграции.
 
-На VPS выполнить:
+После разрешения на деплой выполните на VPS команду из **Summary**.
+В примере вместо `<digest>` должны стоять 64 строчные шестнадцатеричные цифры.
 
 ```bash
-/opt/deploy-telegram-reminder-bot.sh
+/opt/deploy-telegram-reminder-bot.sh 'sha256:<digest>'
 ```
 
-Скрипт сам делает backup базы, обновляет код, собирает Docker image, запускает
-`ruff`/`pytest` внутри Docker image и пересоздаёт контейнер. Ожидание `/ready`
-ограничено 10 минутами; при обоснованно более долгом восстановлении его можно
-увеличить через `REMINDER_BOT_READINESS_TIMEOUT_SECONDS`.
+Скрипт скачивает образ из фиксированного репозитория GHCR по digest, проверяет
+метки источника и ревизии и сверяет ревизию с Git. Затем делает проверенный
+backup базы и обновляет файлы до точного коммита образа. Если ветка уже ушла
+вперёд, более поздние изменения в этот деплой не попадут.
+
+Скрипт передаёт `REMINDER_BOT_IMAGE` только для подстановки в Compose.
+В конфигурацию приложения её добавлять не нужно. Перед переключением скрипт
+проверяет ссылку из `docker compose config --images` и сохраняет предыдущий образ
+для отката. Контейнер пересоздаётся с `--no-build --pull never`. На VPS нет
+повторной сборки, Ruff или pytest. При ошибке скачивания, несоответствии
+ревизии, сбое backup или проверок Compose работающий контейнер остаётся на месте.
+
+После запуска скрипт сверяет ID образа контейнера со скачанным, ждёт `/ready`
+и проверяет локальные и публичные HTTP-адреса. Ожидание ограничено 10 минутами.
+При обоснованно более долгом восстановлении его можно увеличить через
+`REMINDER_BOT_READINESS_TIMEOUT_SECONDS`.
 
 По умолчанию deploy разрешён только из ветки `main`. Если production-процесс
 намеренно переведён на другую ветку, её нужно явно указать через
 `REMINDER_BOT_DEPLOY_BRANCH`. Ожидаемый remote по умолчанию — `origin`, при
 необходимости он задаётся через `REMINDER_BOT_DEPLOY_REMOTE`. Скрипт требует
-точное соответствие upstream паре remote/branch, чистое рабочее дерево и делает
-явный `git pull --ff-only` только из этой пары.
+точное соответствие upstream паре remote/branch и чистое рабочее дерево.
+После `git fetch` скрипт разрешает только `git merge --ff-only` до ревизии
+из истории этой ветки. Штатная публикация в CI настроена только для `main`.
 
 ### Одноразовая миграция старого file-bind
 
@@ -370,7 +450,7 @@ for sidecar in "$DB_FILE-wal" "$DB_FILE-shm" "$DB_FILE-journal"; do
 done
 mv -- "$DB_FILE" "$DB_FILE.before-restore_$RESTORE_STAMP"
 mv -- "$RESTORE_FILE" "$DB_FILE"
-docker compose up -d --no-build
+REMINDER_BOT_IMAGE=telegram-reminder-bot:latest docker compose up -d --no-build --pull never
 curl -fsS http://127.0.0.1:8000/ready
 SCRIPT
 ```
@@ -381,18 +461,25 @@ SCRIPT
 
 ## Rollback образа
 
-Перед сборкой эталонный deploy-скрипт сохраняет предыдущий image как
-`telegram-reminder-bot:rollback`. При неуспешной локальной или публичной проверке
-скрипт возвращает ошибку и не объявляет deploy успешным. После изучения логов
-можно вернуть только предыдущий код и image, не заменяя постоянную базу:
+Перед переключением скрипт сохраняет предыдущий рабочий образ под локальным
+тегом `telegram-reminder-bot:rollback`. Локальный тег `telegram-reminder-bot:latest`
+обновляется только после успешных проверок. Для штатного деплоя используется
+digest из GHCR. После изучения логов и согласования отката можно вернуть
+предыдущий образ без обращения к GHCR. Сначала убедитесь, что текущий Compose
+совместим с этим образом. Рабочая ветка и постоянная база останутся на месте.
 
 ```bash
-cd /opt/telegram-reminder-bot
-docker image inspect telegram-reminder-bot:rollback
-docker image tag telegram-reminder-bot:rollback telegram-reminder-bot:latest
-docker compose up -d --force-recreate --no-build
-curl -fsS http://127.0.0.1:8000/ready
-curl -fsS https://nezabudka.zhpchshts.ru/ready
+(
+  set -euo pipefail
+  cd /opt/telegram-reminder-bot
+  export REMINDER_BOT_IMAGE=telegram-reminder-bot:rollback
+  previous="$(docker image inspect --format '{{.Id}}' "$REMINDER_BOT_IMAGE")"
+  docker compose up -d --force-recreate --no-build --pull never --wait --wait-timeout 600
+  test "$(docker inspect --format '{{.Image}}' telegram-reminder-bot)" = "$previous"
+  curl -fsS http://127.0.0.1:8000/ready
+  curl -fsS https://nezabudka.zhpchshts.ru/ready
+  docker image tag "$previous" telegram-reminder-bot:latest
+)
 ```
 
 Этот rollback допустим только для обратно совместимых аддитивных миграций. Базу

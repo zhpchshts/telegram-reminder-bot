@@ -5,7 +5,9 @@ PROJECT_DIR="/opt/telegram-reminder-bot"
 DATA_DIR="$PROJECT_DIR/data"
 DB_FILE="$DATA_DIR/reminders.db"
 LEGACY_DB_FILE="$PROJECT_DIR/reminders.db"
-IMAGE_NAME="telegram-reminder-bot:latest"
+IMAGE_REPOSITORY="ghcr.io/zhpchshts/telegram-reminder-bot"
+IMAGE_SOURCE="https://github.com/zhpchshts/telegram-reminder-bot"
+LOCAL_IMAGE_NAME="telegram-reminder-bot:latest"
 ROLLBACK_IMAGE_NAME="telegram-reminder-bot:rollback"
 CONTAINER_NAME="telegram-reminder-bot"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://nezabudka.zhpchshts.ru}"
@@ -25,6 +27,12 @@ report_failed_deploy() {
         echo "Review the logs before following the rollback procedure in DEPLOY.md." >&2
     fi
 }
+
+if [[ $# -ne 1 || ! ${1:-} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Usage: $0 sha256:<64 lowercase hex digits from a successful CI run>" >&2
+    exit 1
+fi
+export REMINDER_BOT_IMAGE="$IMAGE_REPOSITORY@$1"
 
 if ! [[ "$READINESS_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
     echo "REMINDER_BOT_READINESS_TIMEOUT_SECONDS must be a positive integer." >&2
@@ -89,17 +97,46 @@ if [[ -L "$DB_FILE" || ! -f "$DB_FILE" || ! -s "$DB_FILE" ]]; then
     exit 1
 fi
 
+echo "Pulling $REMINDER_BOT_IMAGE..."
+docker pull "$REMINDER_BOT_IMAGE"
+image_id="$(docker image inspect --format '{{.Id}}' "$REMINDER_BOT_IMAGE")"
+source_url="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$REMINDER_BOT_IMAGE")"
+revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$REMINDER_BOT_IMAGE")"
+if [[ -z "$image_id" || "$source_url" != "$IMAGE_SOURCE" || ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Missing or invalid image identity, source or revision." >&2
+    exit 1
+fi
+
+# Keep the Compose file and scripts at the exact revision tested in CI,
+# even if the branch advanced between publication and deployment.
+runuser -u reminderbot -- git fetch --no-tags "$EXPECTED_DEPLOY_REMOTE" "$EXPECTED_DEPLOY_BRANCH"
+if ! runuser -u reminderbot -- git merge-base --is-ancestor "$revision" FETCH_HEAD \
+    || ! runuser -u reminderbot -- git merge-base --is-ancestor HEAD "$revision"; then
+    echo "Image revision must fast-forward the checkout within $EXPECTED_UPSTREAM." >&2
+    exit 1
+fi
+
 echo "Creating database backup..."
 REMINDER_BOT_DB_FILE="$DB_FILE" bash "$PROJECT_DIR/scripts/backup-database.sh"
 
-echo "Updating code..."
-runuser -u reminderbot -- git pull --ff-only \
-    "$EXPECTED_DEPLOY_REMOTE" "$EXPECTED_DEPLOY_BRANCH"
+echo "Updating code to $revision..."
+runuser -u reminderbot -- git merge --ff-only "$revision"
+if [[ "$(runuser -u reminderbot -- git rev-parse HEAD)" != "$revision" ]]; then
+    echo "Checkout does not match the image revision." >&2
+    exit 1
+fi
+
+echo "Validating Docker Compose configuration..."
+docker compose config --quiet
+if [[ "$(docker compose config --images)" != "$REMINDER_BOT_IMAGE" ]]; then
+    echo "Compose must use the exact image selected by digest." >&2
+    exit 1
+fi
 
 running_image_id="$(
     docker inspect --format '{{.Image}}' "$CONTAINER_NAME" 2>/dev/null || true
 )"
-if [[ -n "$running_image_id" ]] \
+if [[ "$running_image_id" != "$image_id" && -n "$running_image_id" ]] \
     && curl -fsS --max-time 3 http://127.0.0.1:8000/ready >/dev/null \
     && docker image inspect "$running_image_id" >/dev/null 2>&1; then
     docker image tag "$running_image_id" "$ROLLBACK_IMAGE_NAME"
@@ -112,19 +149,13 @@ elif [[ -n "$running_image_id" ]] \
     rollback_available=1
 fi
 
-echo "Validating Docker Compose configuration..."
-docker compose config --quiet
-
-echo "Building Docker image..."
-docker compose build
-
-echo "Running checks inside Docker image..."
-docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" ruff format --check .
-docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" ruff check .
-docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" pytest
-
 echo "Restarting Docker Compose service..."
-if ! docker compose up -d --force-recreate; then
+if ! docker compose up -d --force-recreate --no-build --pull never; then
+    report_failed_deploy
+    exit 1
+fi
+if [[ "$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME")" != "$image_id" ]]; then
+    echo "Running container does not match the pulled image." >&2
     report_failed_deploy
     exit 1
 fi
@@ -160,6 +191,9 @@ if ! curl -fsS --max-time 5 "$PUBLIC_BASE_URL/health" >/dev/null \
     report_failed_deploy
     exit 1
 fi
+
+# Keep an offline fallback for manual recovery without a registry login.
+docker image tag "$REMINDER_BOT_IMAGE" "$LOCAL_IMAGE_NAME"
 
 echo "Docker Compose status:"
 docker compose ps

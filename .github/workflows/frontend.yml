@@ -5,16 +5,7 @@ permissions:
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "tma/**"
-      - "tests/browser/**"
-      - "package.json"
-      - "package-lock.json"
-      - "playwright.config.cjs"
-      - ".github/workflows/**"
+  workflow_call:
   pull_request:
     paths:
       - "tma/**"

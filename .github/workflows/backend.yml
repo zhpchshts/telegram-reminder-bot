@@ -12,6 +12,9 @@ on:
       - "app/**"
       - "tests/**"
       - "tma/**"
+      - "package.json"
+      - "package-lock.json"
+      - "playwright.config.cjs"
       - "requirements.txt"
       - "pyproject.toml"
       - "Dockerfile"
@@ -36,12 +39,22 @@ on:
       - "scripts/**"
       - ".github/workflows/**"
 
+env:
+  IMAGE_NAME: ghcr.io/zhpchshts/telegram-reminder-bot:sha-${{ github.sha }}
+
 jobs:
+  # Pull requests retain the independent, path-filtered frontend workflow.
+  frontend:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/frontend.yml
+
   backend:
     runs-on: ubuntu-latest
-
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
     env:
       BOT_TOKEN: test_token_for_ci
+      EXPORT_IMAGE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.repository == 'zhpchshts/telegram-reminder-bot' }}
 
     steps:
       - name: Checkout repository
@@ -64,18 +77,82 @@ jobs:
         run: ruff check .
 
       - name: Check shell scripts
-        run: bash -n scripts/*.sh
+        run: for script in scripts/*.sh; do bash -n "$script"; done
 
-      - name: Validate production container configuration
+      - name: Build and test the production image
+        id: build
         run: |
           trap 'rm -f .env' EXIT
           printf 'BOT_TOKEN=%s\n' "$BOT_TOKEN" > .env
+          export REMINDER_BOT_IMAGE="${IMAGE_NAME%:*}@sha256:$(printf '%064d' 0)"
           docker compose config --quiet
-          IMAGE_NAME=telegram-reminder-bot:ci
-          docker build --tag "$IMAGE_NAME" .
+          test "$(docker compose config --images)" = "$REMINDER_BOT_IMAGE"
+          docker build --tag "$IMAGE_NAME" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME")"
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
           docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" ruff format --check .
           docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" ruff check .
           docker run --rm -e BOT_TOKEN=dummy "$IMAGE_NAME" pytest
 
       - name: Run tests
         run: pytest
+
+      - name: Save the tested image
+        if: env.EXPORT_IMAGE == 'true'
+        run: docker image save --output "$RUNNER_TEMP/image.tar" "$IMAGE_NAME"
+
+      - name: Transfer image to the publish job
+        if: env.EXPORT_IMAGE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.repository == 'zhpchshts/telegram-reminder-bot'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Download the tested image from this run
+        uses: actions/download-artifact@v8
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}
+
+      - name: Verify the loaded image matches the tested image
+        env:
+          TESTED_IMAGE_ID: ${{ needs.backend.outputs.image_id }}
+        run: |
+          docker image load --input "$RUNNER_TEMP/image.tar"
+          loaded_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME")"
+          test -n "$TESTED_IMAGE_ID"
+          test "$loaded_id" = "$TESTED_IMAGE_ID"
+
+      - name: Publish to GHCR and record the manifest digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE_NAME" | tee "$RUNNER_TEMP/push.log"
+          digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64})( .*|$)/\1/p' "$RUNNER_TEMP/push.log")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Expected a single manifest digest from docker push." >&2
+            exit 1
+          fi
+          {
+            echo "### Production image for $GITHUB_SHA"
+            echo
+            echo "    ${IMAGE_NAME%:*}@$digest"
+            echo
+            echo "    /opt/deploy-telegram-reminder-bot.sh $digest"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,7 @@
 services:
   bot:
-    build: .
-    image: telegram-reminder-bot:latest
+    image: ${REMINDER_BOT_IMAGE:-telegram-reminder-bot:latest}
+    pull_policy: never
     container_name: telegram-reminder-bot
     restart: unless-stopped
     stop_grace_period: 2m

@@ -144,7 +144,7 @@ Telegram. Зависимости браузерных тестов не вход
 - репозиторий: `/opt/telegram-reminder-bot`;
 - каталог постоянных данных: `/opt/telegram-reminder-bot/data`, целиком
   смонтированный в контейнер как `/data`; база: `data/reminders.db`;
-- команда полного деплоя — `/opt/deploy-telegram-reminder-bot.sh sha256:<digest>`, где после `sha256:` идут 64 шестнадцатеричных символа из отчёта CI;
+- команда полного деплоя — `/opt/deploy-telegram-reminder-bot.sh sha256:<digest>`, где после `sha256:` идут ровно 64 символа из отчёта CI (цифры `0–9` и строчные буквы `a–f`);
 - репозиторий содержит эталонный скрипт `scripts/deploy-docker.sh`, но связь между ним и `/opt/deploy-telegram-reminder-bot.sh` нужно проверить на сервере перед изменением deploy-процесса;
 - постоянный каталог SQLite смонтирован отдельно от образа приложения целиком,
   чтобы rollback journal, WAL и SHM сохранялись рядом с базой;

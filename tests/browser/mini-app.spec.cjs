@@ -2070,20 +2070,23 @@ test.describe('switch help on touch screens', () => {
   test('tapping explanations cannot change a switch or submit the draft', async ({ page, fixture }) => {
     await openApp(page, fixture);
     await createDraft(page);
-    for (const [id, next] of [
-      ['completion-tooltip', '#auto-delete-field'],
-      ['auto-delete-tooltip', '#save-button'],
-    ]) {
+    const layout = () => page.locator('#requires-completion, #delete-after-two-days, .form-actions button:visible')
+      .evaluateAll(controls => controls.map(control => control.getBoundingClientRect().toJSON()));
+    const initialLayout = await layout();
+    for (const id of ['completion-tooltip', 'auto-delete-tooltip']) {
       const button = page.locator(`[aria-describedby="${id}"]`);
       const explanation = page.locator(`#${id}`);
       await button.tap();
       await expect(explanation).toBeVisible();
+      expect(await layout()).toEqual(initialLayout);
       const trigger = await button.boundingBox();
       const box = await explanation.boundingBox();
       expect(trigger.width).toBeGreaterThanOrEqual(44);
       expect(trigger.height).toBeGreaterThanOrEqual(44);
-      expect(box.y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
-      expect(box.y + box.height).toBeLessThanOrEqual((await page.locator(next).boundingBox()).y);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(trigger.y);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize().width);
 
       await page.touchscreen.tap(box.x + box.width - 24, box.y + box.height / 2);
       await expect(explanation).toBeVisible();
@@ -2091,25 +2094,67 @@ test.describe('switch help on touch screens', () => {
       await expect(page.locator('#requires-completion')).not.toBeChecked();
       await button.tap();
       await expect(explanation).toBeHidden();
+      expect(await layout()).toEqual(initialLayout);
     }
     expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
     await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
+    await page.locator('[aria-describedby="completion-tooltip"]').tap();
+    await page.locator('[aria-describedby="auto-delete-tooltip"]').tap();
+    await expect(page.locator('#completion-tooltip')).toBeHidden();
+    await expect(page.locator('#auto-delete-tooltip')).toBeVisible();
+    await page.locator('[aria-describedby="auto-delete-tooltip"]').tap();
+    await expect(page.locator('[role="tooltip"]:visible')).toHaveCount(0);
+
     await page.locator('[aria-describedby="completion-tooltip"]').tap();
     await page.locator('#delete-after-two-days').tap();
     await expect(page.locator('#delete-after-two-days')).toBeChecked();
     await expect(page.locator('#completion-tooltip')).toBeHidden();
   });
+
+  test('switch help stays in view when the question mark is near the top', async ({ page, fixture }) => {
+    await page.setViewportSize({ width: 320, height: 320 });
+    await openApp(page, fixture);
+    await createDraft(page);
+    await page.locator('#requires-completion').check();
+    const button = page.locator('[aria-describedby="completion-tooltip"]');
+    const explanation = page.locator('#completion-tooltip');
+    await button.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    const trigger = await button.boundingBox();
+    await button.tap();
+    await expect(explanation).toBeInViewport({ ratio: 1 });
+    expect(await button.boundingBox()).toEqual(trigger);
+    expect((await explanation.boundingBox()).y).toBeGreaterThanOrEqual(trigger.y + trigger.height);
+
+    await button.evaluate(el => el.scrollIntoView({ block: 'end' }));
+    await expect(explanation).toBeInViewport({ ratio: 1 });
+    const box = await explanation.boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual((await button.boundingBox()).y);
+  });
 });
 
-test('switch help supports hover, keyboard dismissal and updated descriptions', async ({ page, fixture }) => {
+test('switch help ignores hover and supports click, keyboard focus and updated descriptions', async ({ page, fixture }) => {
   await openApp(page, fixture);
   await createDraft(page);
   const button = page.locator('[aria-describedby="auto-delete-tooltip"]');
   const explanation = page.locator('#auto-delete-tooltip');
   await button.hover();
-  await expect(explanation).toBeVisible();
+  await expect(explanation).toBeHidden();
   await page.mouse.move(0, 0);
   await expect(explanation).toBeHidden();
+
+  await page.locator('[aria-describedby="completion-tooltip"]').click();
+  await expect(page.locator('#completion-tooltip')).toBeVisible();
+  await button.hover();
+  await expect(page.locator('#completion-tooltip')).toBeVisible();
+  await expect(explanation).toBeHidden();
+  await button.click();
+  await expect(explanation).toBeVisible();
+  await expect(page.locator('#completion-tooltip')).toBeHidden();
+  await page.mouse.move(0, 0);
+  await expect(explanation).toBeVisible();
+  await button.click();
+  await expect(page.locator('[role="tooltip"]:visible')).toHaveCount(0);
+
   await page.locator('#requires-completion').check();
   await button.focus();
   await expect(explanation).toBeVisible();

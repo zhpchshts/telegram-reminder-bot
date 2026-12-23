@@ -638,6 +638,7 @@ h3 {
 }
 
 .auto-delete-field {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px auto;
   column-gap: 8px;
@@ -681,31 +682,51 @@ h3 {
 }
 
 .auto-delete-tooltip {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: 100%;
   display: none;
-  grid-column: 1 / -1;
+  grid-column: 1 / 3;
+  width: min(320px, 100%);
   padding: 9px 11px;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--surface);
+  box-shadow: var(--overlay-shadow);
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
-@media (hover: hover) {
-  .auto-delete-help:hover .auto-delete-tooltip {
-    display: block;
-  }
+.auto-delete-tooltip::after {
+  content: "";
+  position: absolute;
+  right: 16px;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  border: solid var(--border-strong);
+  border-width: 0 1px 1px 0;
+  background: var(--surface);
+  transform: rotate(45deg);
 }
 
-.auto-delete-help:focus-within .auto-delete-tooltip,
-.auto-delete-help[data-open="true"] .auto-delete-tooltip {
+.auto-delete-tooltip.opens-below {
+  top: 100%;
+  bottom: auto;
+}
+
+.auto-delete-tooltip.opens-below::after {
+  top: -6px;
+  bottom: auto;
+  transform: rotate(225deg);
+}
+
+.auto-delete-help[data-open] .auto-delete-tooltip {
   display: block;
-}
-
-.auto-delete-help[data-open="false"] .auto-delete-tooltip {
-  display: none;
 }
 
 .auto-delete-switch {

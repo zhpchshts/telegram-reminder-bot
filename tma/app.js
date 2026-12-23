@@ -168,6 +168,7 @@ const state = {
   returnReminderId: null,
   returnFocusTarget: "create",
   openActionBlock: null,
+  openTooltip: null,
   editingReminderRevision: null,
   startDateEdited: false,
   startTimeEdited: false,
@@ -3271,29 +3272,57 @@ function on(element, eventName, handler) {
   element?.addEventListener(eventName, handler);
 }
 
+function positionTooltip() {
+  const help = state.openTooltip;
+  if (!help) return;
+
+  const tooltip = help.querySelector('[role="tooltip"]');
+  const { top, bottom } = help.closest(".auto-delete-field").getBoundingClientRect();
+  const spaceBelow = window.innerHeight - bottom;
+  tooltip.classList.toggle("opens-below", top < tooltip.offsetHeight && spaceBelow > top);
+}
+
+function closeTooltip() {
+  if (!state.openTooltip) return;
+  delete state.openTooltip.dataset.open;
+  state.openTooltip = null;
+}
+
+function showTooltip(help, source) {
+  closeTooltip();
+  state.openTooltip = help;
+  help.dataset.open = source;
+  positionTooltip();
+}
+
 for (const help of document.querySelectorAll(".auto-delete-help")) {
   const button = help.querySelector("button");
+  on(button, "focus", () => {
+    if (help.dataset.open !== "click") showTooltip(help, "focus");
+  });
+  on(help, "focusout", (event) => {
+    if (state.openTooltip === help && !help.contains(event.relatedTarget)) closeTooltip();
+  });
   on(button, "click", () => {
     button.focus({ preventScroll: true });
-    help.dataset.open = String(help.dataset.open !== "true");
-  });
-  // Wait for click: collapsing on pointer-induced blur moves the next control
-  // between pointerdown and pointerup, cancelling its activation.
-  on(document, "click", (event) => {
-    if (!help.contains(event.target)) {
-      delete help.dataset.open;
-    }
-  });
-  on(help, "keydown", (event) => {
-    if (event.key === "Tab") {
-      delete help.dataset.open;
-    }
-    if (event.key === "Escape") {
-      button.focus({ preventScroll: true });
-      help.dataset.open = "false";
-    }
+    if (help.dataset.open === "click") closeTooltip();
+    else showTooltip(help, "click");
   });
 }
+
+on(window, "scroll", positionTooltip);
+on(window, "resize", positionTooltip);
+on(document, "click", (event) => {
+  if (state.openTooltip && !state.openTooltip.contains(event.target)) closeTooltip();
+});
+on(document, "keydown", (event) => {
+  const help = state.openTooltip;
+  if (event.key !== "Escape" || !help) return;
+  if (help.contains(document.activeElement)) {
+    help.querySelector("button").focus({ preventScroll: true });
+  }
+  closeTooltip();
+});
 
 function onSubmit(form, action) {
   on(form, "submit", (event) => {

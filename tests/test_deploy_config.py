@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -189,10 +190,14 @@ def test_only_the_tested_main_image_can_be_published() -> None:
         "playwright.config.cjs",
     ):
         assert f'- "{path}"' in push_paths
-    assert "  workflow_call:" in frontend
-    assert "  pull_request:" in frontend
-    assert "uses: ./.github/workflows/frontend.yml" in checks
-    assert "needs: [backend, frontend]" in publish
+    frontend_lines = frontend.splitlines()
+    assert "  workflow_call:" in frontend_lines
+    assert "  pull_request:" in frontend_lines
+    assert "        run: npm run test:browser" in frontend_lines
+    package = json.loads((PROJECT_ROOT / "package.json").read_text(encoding="utf-8"))
+    assert package["scripts"]["test:browser"] == "playwright test"
+    assert "    uses: ./.github/workflows/frontend.yml" in checks.splitlines()
+    assert "    needs: [backend, frontend]" in publish.splitlines()
     assert "github.ref == 'refs/heads/main'" in publish
     assert "github.event_name != 'pull_request'" in publish
     assert "packages: write" in publish and "packages: write" not in checks
@@ -266,7 +271,7 @@ _REVISION = "b" * 40
 
 
 def _simulate_deploy(
-    tmp_path: Path, *args: str, fault: str = ""
+    tmp_path: Path, *args: str, fault: str = "", running: str = "previous"
 ) -> subprocess.CompletedProcess[str]:
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "reminders.db").write_bytes(b"fixture")
@@ -279,8 +284,8 @@ PATH=/nonexistent
 unset PUBLIC_BASE_URL REMINDER_BOT_DEPLOY_BRANCH REMINDER_BOT_DEPLOY_REMOTE
 unset REMINDER_BOT_READINESS_TIMEOUT_SECONDS REMINDER_BOT_IMAGE
 exec 3>&1
-fault=$1 stub_revision=$2 running=previous
-shift 2
+fault=$1 stub_revision=$2 running=$3
+shift 3
 runuser() {
     shift 4
     echo "git $*" >&3
@@ -288,8 +293,9 @@ runuser() {
         symbolic-ref*) echo main ;;
         rev-parse*upstream*) echo origin/main ;;
         rev-parse*) [[ "$fault" == checkout ]] || echo "$stub_revision" ;;
-        merge-base*FETCH_HEAD) [[ "$fault" != unrelated ]] ;;
-        merge-base*) [[ "$fault" != downgrade ]] ;;
+        "merge-base --is-ancestor $stub_revision FETCH_HEAD") [[ "$fault" != unrelated ]] ;;
+        "merge-base --is-ancestor HEAD $stub_revision") [[ "$fault" != downgrade ]] ;;
+        merge-base*) return 1 ;;
     esac
 }
 bash() { echo backup >&3; [[ "$fault" != backup ]]; }
@@ -304,6 +310,7 @@ docker() {
         *org.opencontainers.image.revision*)
             if [[ "$fault" == revision ]]; then echo main; else echo "$stub_revision"; fi ;;
         *'{{.Id}}'*) echo candidate ;;
+        "image inspect telegram-reminder-bot:rollback") echo previous ;;
         inspect\ *) echo "$running" ;;
         "compose config --images")
             if [[ "$fault" == compose || "$(declare -p REMINDER_BOT_IMAGE)" != "declare -x "* ]]; then
@@ -315,7 +322,7 @@ docker() {
     esac
 }
 """
-    return _run_bash(commands + script, fault, _REVISION, *args, cwd=tmp_path)
+    return _run_bash(commands + script, fault, _REVISION, running, *args, cwd=tmp_path)
 
 
 def test_deploy_pulls_verified_image_and_preserves_rollback(tmp_path: Path) -> None:
@@ -327,16 +334,33 @@ def test_deploy_pulls_verified_image_and_preserves_rollback(tmp_path: Path) -> N
     assert result.returncode == 0, result.stderr
     calls = result.stdout.splitlines()
     pull = calls.index(f"docker pull {_IMAGE}")
+    fetch = calls.index("git fetch --no-tags origin main")
+    backup = calls.index("backup")
     merge = calls.index(f"git merge --ff-only {_REVISION}")
     rollback = calls.index("docker image tag previous telegram-reminder-bot:rollback")
     up = calls.index("docker compose up -d --force-recreate --no-build --pull never")
     latest = calls.index(f"docker image tag {_IMAGE} telegram-reminder-bot:latest")
-    assert pull < calls.index("git fetch --no-tags origin main") < calls.index("backup")
-    assert calls.index("backup") < merge < rollback < up < latest
+    assert pull < fetch < backup < merge < rollback < up < latest
+    ancestry_checks = calls[fetch + 1 : backup]
+    assert f"git merge-base --is-ancestor {_REVISION} FETCH_HEAD" in ancestry_checks
+    assert f"git merge-base --is-ancestor HEAD {_REVISION}" in ancestry_checks
     assert sum(cmd.startswith("docker pull ") for cmd in calls) == 1
     assert f"service={_IMAGE}" in calls
     assert not any(
         cmd.startswith(("docker run ", "docker build ", "docker compose build"))
+        for cmd in calls
+    )
+
+
+def test_redeploy_same_image_keeps_existing_rollback(tmp_path: Path) -> None:
+    result = _simulate_deploy(tmp_path, _DIGEST, running="candidate")
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    assert "docker image inspect telegram-reminder-bot:rollback" in calls
+    assert f"service={_IMAGE}" in calls
+    assert not any(
+        cmd.startswith("docker image tag ")
+        and cmd.endswith(" telegram-reminder-bot:rollback")
         for cmd in calls
     )
 
@@ -369,6 +393,8 @@ def test_failed_deploy_preflight_keeps_service_running(tmp_path, fault) -> None:
     result = _simulate_deploy(tmp_path, _DIGEST, fault=fault)
     assert result.returncode != 0
     assert f"docker pull {_IMAGE}" in result.stdout
+    if fault in {"unrelated", "downgrade"}:
+        assert "backup" not in result.stdout.splitlines()
     if fault not in {"checkout", "compose"}:
         assert "git merge --ff-only" not in result.stdout
     assert "docker compose up" not in result.stdout

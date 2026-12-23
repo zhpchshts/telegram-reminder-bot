@@ -203,6 +203,8 @@ async function createFixtureServer({ host = '127.0.0.1', port = 0 } = {}) {
           result = { id, chat_id: CHAT_ID, deleted: true };
         }
       } else return json(response, 404, { detail: 'Unknown fixture API endpoint' });
+      // Supply a scheduler result without bypassing revision checks or storage.
+      if (fault?.nextRunAt) result.next_run_at = fault.nextRunAt;
       if (fault?.commitThenDisconnect) return response.destroy();
       return json(response, method === 'POST' && pathname === '/api/tma/reminders' ? 201 : 200, result);
     } catch (error) {

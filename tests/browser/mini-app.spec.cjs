@@ -1499,18 +1499,24 @@ test('hourly window shows daily times and survives preview, creation and editing
   await end.fill('17:15');
   await expect(hint).toHaveText('Ежедневно в 09:15, 13:15 и 17:15.');
   const fields = { schedule_type: 'every_hours', interval_hours: 4, start_at: '2035-05-20T09:15', window_end: '17:15' };
+  const firstRun = '2035-05-20T13:15:00+05:00';
+  const cardTime = content(page).locator('.reminder-next-run time');
+  const editorTime = page.locator('#next-notification-value .delivery-time');
   fixture.store.queueFault('POST', '/api/tma/reminder-preview', { status: 200, body: reminder({
     schedule_type: 'every_hours', start_at: '2035-05-20T09:15:00+05:00', is_repeating: true,
-    period: 'раз в 4 часа с 09:15 до 17:15', next_run_at: '2035-05-20T13:15:00+05:00',
+    period: 'раз в 4 часа с 09:15 до 17:15', next_run_at: firstRun,
   }) });
   await page.locator('#preview-button').click();
-  await expect(page.locator('#preview time')).toContainText('13:15');
+  await expect(page.locator('#preview time')).toHaveText('13:15 · 20 мая 2035');
   await expect(start).toHaveValue('09:15');
   const preview = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
   expect(preview).toMatchObject(fields);
   expect(preview).not.toHaveProperty('window_start');
+  fixture.store.queueFault('POST', '/api/tma/reminders', { nextRunAt: firstRun });
   await page.locator('#save-button').click();
+  await expect(cardTime).toHaveText('13:15 · 20 мая 2035');
   await content(page).click();
+  await expect(editorTime).toHaveText('13:15');
   expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toEqual(preview);
   await expect(toggle).toBeChecked();
   await expect(start).toHaveValue('09:15');
@@ -1518,16 +1524,30 @@ test('hourly window shows daily times and survives preview, creation and editing
   await page.locator('#interval-hours').fill('3');
   await expect(hint).toHaveText('Ежедневно в 09:15, 12:15 и 15:15.');
   await expect(page.locator('#next-notification-value')).toContainText('Расписание изменилось');
+  const editedRun = '2035-05-20T12:15:00+05:00';
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { nextRunAt: editedRun });
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview time')).toHaveText('12:15 · 20 мая 2035');
+  await expect(editorTime).toHaveText('12:15');
+  await expect(start).toHaveValue('09:15');
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[1].body).toMatchObject({
+    ...fields, interval_hours: 3, reminder_id: 1, expected_revision: 1,
+  });
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', { nextRunAt: editedRun });
   await page.locator('#save-button').click();
+  await expect(cardTime).toHaveText('12:15 · 20 мая 2035');
   await content(page).click();
+  await expect(editorTime).toHaveText('12:15');
   expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body).toMatchObject({
     ...fields, interval_hours: 3, expected_revision: 1,
   });
   await toggle.uncheck();
   await expect(end).toBeHidden();
   await expect(start).toHaveValue('09:15');
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', { nextRunAt: editedRun });
   await page.locator('#save-button').click();
   await expect(content(page)).toBeVisible();
+  await expect(cardTime).toHaveText('12:15 · 20 мая 2035');
   expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[1].body).toMatchObject({
     interval_hours: 3, start_at: '2035-05-20T09:15', window_end: null, expected_revision: 2,
   });
@@ -1600,10 +1620,11 @@ test('hourly retries across midnight keep the original day and idempotency key',
 
 test('hourly edits preserve an old anchor until the timing changes, using the reminder timezone', async ({ page, fixture }) => {
   await page.clock.setFixedTime(new Date('2035-05-20T23:57:00+03:00'));
+  const nextRun = '2035-05-21T04:15:00+03:00';
   fixture.store.reset({ reminders: [reminder({
     schedule_type: 'every_hours', is_repeating: true, interval_hours: 5, window_end: null,
     timezone_name: 'Europe/Moscow', start_at: '2035-05-10T08:15:00+03:00',
-    next_run_at: '2035-05-21T04:15:00+03:00',
+    next_run_at: nextRun,
   })] });
   await openApp(page, fixture);
   await content(page).click();
@@ -1614,11 +1635,18 @@ test('hourly edits preserve an old anchor until the timing changes, using the re
   await expect(date).toHaveValue('2035-05-10');
   await expect(time).toHaveValue('08:15');
   await page.locator('#reminder-text').fill('Только новый текст');
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { nextRunAt: nextRun });
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview')).toBeVisible();
+  await expect(page.locator('#preview time')).toHaveText('04:15 · 21 мая 2035');
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body.start_at).toBe('2035-05-10T08:15');
+  fixture.store.queueFault('PUT', '/api/tma/reminders/1', { nextRunAt: nextRun });
   await page.locator('#save-button').click();
+  await expect(content(page).locator('.reminder-next-run time')).toHaveText('04:15 · 21 мая 2035');
   await content(page).click();
+  await expect(page.locator('#next-notification-value time')).toHaveAttribute('datetime', nextRun);
+  await expect(date).toHaveValue('2035-05-10');
+  await expect(time).toHaveValue('08:15');
   expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body.start_at).toBe('2035-05-10T08:15');
   await hours.fill('3');
   await expect(date).toHaveValue('2035-05-20');
@@ -1630,8 +1658,10 @@ test('hourly edits preserve an old anchor until the timing changes, using the re
   await expect(date).toHaveValue('2035-05-10');
   await time.fill('07:45');
   await expect(date).toHaveValue('2035-05-20');
+  fixture.store.queueFault('POST', '/api/tma/reminder-preview', { nextRunAt: '2035-05-21T03:45:00+03:00' });
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview')).toBeVisible();
+  await expect(page.locator('#preview time')).toHaveText('03:45 · 21 мая 2035');
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[1].body.start_at).toBe('2035-05-20T07:45');
   await date.fill('2035-05-25');
   await hours.fill('2');

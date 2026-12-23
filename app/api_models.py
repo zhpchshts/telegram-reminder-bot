@@ -41,6 +41,8 @@ from app.schedule_calculations import (
     resolve_local_datetime,
 )
 
+HOURLY_MINUTE_ERROR = "Hourly start_at must use whole minutes."
+
 
 class ReminderResponse(BaseModel):
     id: int
@@ -116,10 +118,12 @@ class ReminderCreateRequest(StrictRequestModel):
     @field_validator("start_at")
     @classmethod
     def validate_hourly_minutes(cls, value: datetime, info: ValidationInfo) -> datetime:
+        # Preview and update can echo seconds from an older reminder. The API
+        # checks these against the stored schedule before accepting the edit.
         if info.data.get("schedule_type") == "every_hours" and (
-            value.second or value.microsecond
+            value.microsecond or (value.second and cls is ReminderCreateRequest)
         ):
-            raise ValueError("Hourly start_at must use whole minutes.")
+            raise ValueError(HOURLY_MINUTE_ERROR)
         return value
 
     @field_validator("reminder_text", mode="before")

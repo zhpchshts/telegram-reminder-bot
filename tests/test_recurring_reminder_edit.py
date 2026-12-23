@@ -305,6 +305,56 @@ def test_stored_hourly_schedule_survives_restore_preview_and_text_edit(
     assert rescheduled.window_end == original.window_end
 
 
+@pytest.mark.parametrize("use_form_time", [False, True])
+@pytest.mark.parametrize(
+    ("start", "end", "next_run"),
+    [
+        ("2027-03-28T02:30:00+01:00", None, "2027-03-28T03:00:00+02:00"),
+        ("2027-03-28T02:30:00+01:00", "20:00", "2027-03-28T03:00:00+02:00"),
+        ("2026-12-05T08:15:30+01:00", None, "2026-12-06T08:15:30+01:00"),
+        ("2027-10-31T02:30:00+01:00", None, "2027-10-31T02:30:00+01:00"),
+    ],
+)
+def test_hourly_text_edit_preserves_saved_local_time_and_next_run(
+    paused_scheduler, use_form_time, start, end, next_run
+) -> None:
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=datetime.fromisoformat(start),
+        timezone="Europe/Berlin",
+        interval_hours=4,
+        window_start="02:30" if end else None,
+        window_end=end,
+    )
+    [original] = api_module.get_tma_reminders(chat_id=100)
+    # The API returns an offset. The Mini App sends only local date and minutes.
+    returned_start = original.model_dump(mode="json")["start_at"]
+    assert returned_start == start
+    fields = dict(
+        expected_revision=original.revision,
+        reminder_text="Перерыв на чай",
+        schedule_type=original.schedule_type,
+        start_at=returned_start[:16] if use_form_time else returned_start,
+        timezone_name=original.timezone_name,
+        interval_hours=original.interval_hours,
+        window_end=original.window_end,
+    )
+    preview = preview_tma_reminder(
+        ReminderPreviewRequest(reminder_id=reminder_id, **fields), _chat_id=100
+    )
+    assert preview.start_at.isoformat() == start
+    assert preview.next_run_at.isoformat() == next_run
+    saved = api_module.update_tma_reminder(
+        reminder_id, ReminderUpdateRequest(**fields), 100, object()
+    )
+    assert saved.reminder_text == fields["reminder_text"]
+    assert saved.start_at.isoformat() == start
+    assert saved.next_run_at.isoformat() == next_run
+    assert api_module.get_tma_reminders(chat_id=100) == [saved]
+
+
 def test_yearly_time_edits_keep_first_date_through_save_and_restore(
     edit_now, paused_scheduler
 ) -> None:

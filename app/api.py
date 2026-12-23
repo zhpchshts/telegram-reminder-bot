@@ -27,6 +27,7 @@ from app.api_auth import (
     get_tma_init_data,
 )
 from app.api_models import (
+    HOURLY_MINUTE_ERROR,
     ChatTimezoneResponse,
     ChatTimezoneUpdateRequest,
     DeleteReminderResponse,
@@ -359,6 +360,18 @@ def build_repeating_reminder_update_request(
     )
 
 
+def _matches_hourly_start(requested: datetime, original: datetime) -> bool:
+    local = original.replace(tzinfo=None)
+    if requested.tzinfo is None:
+        # The Mini App only sends minutes, even for legacy second-precision starts.
+        return requested == local or requested == local.replace(second=0)
+    # Compare wall time and offset separately to distinguish both sides of a fold.
+    return (
+        requested.replace(tzinfo=None) == local
+        and requested.utcoffset() == original.utcoffset()
+    )
+
+
 def build_validated_reminder_update_data(
     *,
     current_reminder: ReminderReadData,
@@ -373,17 +386,23 @@ def build_validated_reminder_update_data(
         return build_validated_reminder_create_data(request)
 
     if current_reminder.schedule_type == "every_hours":
-        data = build_validated_reminder_create_data(request, allow_past_start_at=True)
         original = schedule_start_at(current_reminder)
-        if (
-            data.timezone_name == current_reminder.timezone_name
-            and data.start_at.replace(tzinfo=None) == original.replace(tzinfo=None)
-            and (
-                request.start_at.tzinfo is None
-                or data.start_at.utcoffset() == original.utcoffset()
+        same_settings = (
+            request.timezone_name == current_reminder.timezone_name
+            and request.interval_hours == current_reminder.interval_hours
+            and request.window_end == current_reminder.window_end
+        )
+        unchanged = same_settings and _matches_hourly_start(request.start_at, original)
+        if unchanged:
+            # Converting an echoed offset through UTC can move a skipped wall
+            # time (02:30 -> 03:30). Validate the displayed minute instead.
+            request = request.model_copy(
+                update={"start_at": original.replace(tzinfo=None, second=0)}
             )
-            and data.interval_hours == current_reminder.interval_hours
-            and data.window_end == current_reminder.window_end
+        data = build_validated_reminder_create_data(request, allow_past_start_at=True)
+        # A different offset can also denote the same start after normalization.
+        if unchanged or (
+            same_settings and _matches_hourly_start(data.start_at, original)
         ):
             # Text and completion edits must preserve both the interval phase
             # and a deferred first delivery on the original start date.
@@ -619,6 +638,17 @@ def build_validated_reminder_create_data(
     *,
     allow_past_start_at: bool = False,
 ) -> ReminderCreateData:
+    if request.schedule_type == "every_hours" and request.start_at.second:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body", "start_at"],
+                    "type": "value_error",
+                    "msg": f"Value error, {HOURLY_MINUTE_ERROR}",
+                }
+            ],
+        )
     try:
         data = build_reminder_create_data(request)
     except OverflowError as error:

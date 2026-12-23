@@ -746,6 +746,64 @@ def test_reject_invalid_hourly_schedule(authenticated_client, changes, status):
     assert response.status_code == status
 
 
+def test_hourly_seconds_are_rejected_on_create_and_schedule_changes(
+    authenticated_client,
+):
+    database_module.init_db()
+    app.state.bot = object()
+    start = "2099-06-10T08:15:30+05:00"
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=datetime.fromisoformat(start),
+        timezone="Asia/Yekaterinburg",
+        interval_hours=4,
+    )
+    payload = {
+        **build_create_reminder_request(
+            schedule_type="every_hours", interval_days=None, start_at=start
+        ),
+        "interval_hours": 4,
+    }
+    headers = {TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)}
+    path = "/api/tma/reminders"
+
+    def assert_invalid_start(response):
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "start_at"]
+
+    assert_invalid_start(authenticated_client.post(path, headers=headers, json=payload))
+    assert_invalid_start(
+        authenticated_client.post(
+            "/api/tma/reminder-preview", headers=headers, json=payload
+        )
+    )
+    for changes in (
+        {"start_at": "2099-06-10T08:15:31+05:00"},
+        {"start_at": "2099-06-10T08:15:30.000001+05:00"},
+        {"interval_hours": 5},
+        {"window_end": "20:00"},
+        {"timezone_name": "UTC"},
+    ):
+        edit = {**payload, "expected_revision": 1, **changes}
+        assert_invalid_start(
+            authenticated_client.post(
+                "/api/tma/reminder-preview",
+                headers=headers,
+                json={**edit, "reminder_id": reminder_id},
+            )
+        )
+        assert_invalid_start(
+            authenticated_client.put(
+                f"{path}/{reminder_id}", headers=headers, json=edit
+            )
+        )
+    [stored] = authenticated_client.get(path, headers=headers).json()
+    assert stored["revision"] == 1
+    assert stored["start_at"] == start
+
+
 def test_get_tma_reminders_endpoint_accepts_valid_tma_init_data(
     authenticated_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

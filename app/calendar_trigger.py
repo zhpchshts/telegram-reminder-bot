@@ -42,6 +42,30 @@ def iter_hourly_window_times(
             yield slot
 
 
+def resolve_hourly_start_at(start_at: datetime, job_timezone: ZoneInfo) -> datetime:
+    """Preserve an explicit second occurrence for an elapsed-hours schedule."""
+    if start_at.tzinfo is not None:
+        stored = start_at.astimezone(timezone.utc).astimezone(job_timezone)
+        if stored.fold and stored.replace(tzinfo=None) == start_at.replace(tzinfo=None):
+            return stored
+    return resolve_local_datetime(start_at, job_timezone)
+
+
+def is_within_hourly_window(
+    now: datetime, zone: ZoneInfo, window_start: str, window_end: str
+) -> bool:
+    local = now.astimezone(zone)
+    if not window_start <= local.strftime("%H:%M") <= window_end:
+        return False
+    if not local.fold:
+        return True
+
+    # The second pass through a repeated hour must not reopen a closed window.
+    # Include the entire first occurrence of the end minute.
+    first_end = datetime.combine(local.date(), time.fromisoformat(window_end), zone)
+    return local.astimezone(timezone.utc) - first_end < timedelta(minutes=1)
+
+
 @dataclass(frozen=True, slots=True)
 class _HourlyReminderTrigger(BaseTrigger):
     start_utc: datetime
@@ -69,9 +93,15 @@ class _HourlyReminderTrigger(BaseTrigger):
             day = lower_bound.astimezone(self.timezone).date()
             while True:
                 for slot in self.slots:
-                    candidate = resolve_local_datetime(
-                        datetime.combine(day, slot), self.timezone
-                    )
+                    try:
+                        candidate = resolve_local_datetime(
+                            datetime.combine(day, slot), self.timezone
+                        )
+                    except OverflowError:
+                        # A slot before year 1 in UTC can have a valid successor.
+                        if day.year == 1:
+                            continue
+                        return None
                     # A DST gap can shift a slot beyond the end of the window.
                     if candidate.date() != day or candidate.time() > self.window_end:
                         break
@@ -98,10 +128,11 @@ def build_hourly_trigger(
         slots = tuple(
             iter_hourly_window_times(interval_hours, window_start, window_end)
         )
+        start = resolve_local_datetime(start_at, job_timezone)
+    else:
+        start = resolve_hourly_start_at(start_at, job_timezone)
     return _HourlyReminderTrigger(
-        start_utc=resolve_local_datetime(start_at, job_timezone).astimezone(
-            timezone.utc
-        ),
+        start_utc=start.astimezone(timezone.utc),
         interval=timedelta(hours=interval_hours),
         timezone=job_timezone,
         slots=slots,
@@ -127,8 +158,8 @@ def is_current_hourly_occurrence(
     zone = ZoneInfo(timezone_name)
     local_now = now.astimezone(zone)
     scheduled = scheduled_for_utc.astimezone(zone)
-    if local_now.date() != scheduled.date() or not (
-        window_start <= local_now.strftime("%H:%M") <= window_end
+    if local_now.date() != scheduled.date() or not is_within_hourly_window(
+        now, zone, window_start, window_end
     ):
         return False
 

@@ -31,6 +31,7 @@ from app.calendar_trigger import (
     CalendarReminderTrigger,
     build_hourly_trigger,
     is_current_hourly_occurrence,
+    is_within_hourly_window,
 )
 from app.config import APP_TIMEZONE_NAME
 from app.completion_service import (
@@ -1610,23 +1611,28 @@ def get_latest_unhandled_run_at(
         lower_bound_is_inclusive = False
 
     step = timedelta(microseconds=1)
-    search_from = lower_bound - step if lower_bound_is_inclusive else lower_bound + step
+    if not lower_bound_is_inclusive and lower_bound >= now_utc:
+        return None
+    search_from = lower_bound if lower_bound_is_inclusive else lower_bound + step
 
     if reminder.schedule_type == "every_hours":
         if reminder.window_start is not None:
             # Never replay yesterday's hourly reminders or wake a chat at night.
             zone = ZoneInfo(reminder.timezone_name)
             local_now = now_utc.astimezone(zone)
-            if (
-                not reminder.window_start
-                <= local_now.strftime("%H:%M")
-                <= reminder.window_end
+            if not is_within_hourly_window(
+                now_utc, zone, reminder.window_start, reminder.window_end
             ):
                 return None
             midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-            search_from = max(
-                search_from, resolve_local_datetime(midnight).astimezone(timezone.utc)
-            )
+            try:
+                midnight_utc = resolve_local_datetime(midnight).astimezone(timezone.utc)
+            except OverflowError:
+                # Local midnight may precede the first representable UTC instant.
+                if local_now.year != 1:
+                    raise
+                midnight_utc = datetime.min.replace(tzinfo=timezone.utc)
+            search_from = max(search_from, midnight_utc)
         else:
             # Only the latest slot is recoverable, including after a long outage.
             interval = timedelta(hours=reminder.interval_hours)

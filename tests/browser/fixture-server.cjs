@@ -176,7 +176,7 @@ async function createFixtureServer({ host = '127.0.0.1', port = 0 } = {}) {
         result = Object.fromEntries(['reminder_text', 'reminder_kind', 'delete_after_two_days',
           'requires_completion', 'repeat_interval_minutes', 'schedule_type', 'start_at',
           'timezone_name', 'is_repeating', 'period'].map((key) => [key, full[key]]));
-        result.next_run_at = body.reminder_id ? full.next_run_at : null;
+        result.next_run_at = body.reminder_id || body.schedule_type === 'every_hours' ? full.next_run_at : null;
       } else if (pathname === '/api/tma/timezone' && method === 'PUT') {
         try { new Intl.DateTimeFormat('en', { timeZone: body.timezone_name }); }
         catch { return json(response, 400, { detail: 'Invalid timezone name.' }); }

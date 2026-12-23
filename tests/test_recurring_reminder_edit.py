@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -7,6 +7,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app import api as api_module
 from app import database as database_module
+from app import reminder_service as reminder_service_module
 from app import scheduler as scheduler_module
 from app.api import (
     build_validated_reminder_update_data,
@@ -154,7 +155,13 @@ def edit_now(monkeypatch):
         def now(cls, tz=None):
             return now.astimezone(tz) if tz else now.replace(tzinfo=None)
 
-    for module in (api_module, scheduler_module, scheduler_base, database_module):
+    for module in (
+        api_module,
+        scheduler_module,
+        scheduler_base,
+        database_module,
+        reminder_service_module,
+    ):
         monkeypatch.setattr(module, "datetime", Clock)
     database_module.init_db()
     return now
@@ -169,6 +176,133 @@ def paused_scheduler(monkeypatch, edit_now):
         yield runtime
     finally:
         runtime.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("start", "hours", "end", "expected"),
+    [
+        ("08:00", 4, None, "06 12:00"),
+        ("08:01", 4, "12:01", "06 12:01"),
+        ("08:01", 4, "12:00", "07 08:01"),
+        ("08:00", 20, "22:00", "07 08:00"),
+        ("08:00", 23, None, "07 07:00"),
+        ("00:00", 5, None, "06 15:00"),
+        ("23:59", 1, None, "06 23:59"),
+    ],
+)
+def test_hourly_create_today_uses_first_remaining_slot(
+    edit_now, paused_scheduler, start, hours, end, expected
+) -> None:
+    request = ReminderCreateRequest(
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=datetime.fromisoformat(f"2026-12-06T{start}"),
+        interval_hours=hours,
+        window_end=end,
+        timezone_name=TIMEZONE_NAME,
+    )
+    preview = preview_tma_reminder(
+        ReminderPreviewRequest(**request.model_dump()), _chat_id=100
+    )
+    saved = api_module.create_tma_reminder(request, 100, object())
+    scheduled = datetime.fromisoformat(f"2026-12-{expected}").replace(tzinfo=TIMEZONE)
+    assert preview.next_run_at == saved.next_run_at == scheduled
+    assert (
+        preview.start_at == saved.start_at == request.start_at.replace(tzinfo=TIMEZONE)
+    )
+    assert saved.period == preview.period
+    if hours == 20:
+        assert saved.period == "ежедневно в 08:00"
+    stored = api_module.get_active_reminder_for_chat(reminder_id=saved.id, chat_id=100)
+    assert scheduler_module.get_latest_unhandled_run_at(stored, now=edit_now) == (
+        edit_now if scheduled == edit_now else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "hours", "window", "visible", "first", "second"),
+    [
+        ("07 13:00", 4, True, "07 08:00", "07 16:00", "07 20:00"),
+        ("07 13:00", 5, True, "07 08:00", "07 13:00", "07 18:00"),
+        ("07 13:00", 20, True, "07 08:00", "08 08:00", "09 08:00"),
+        ("07 20:01", 4, True, "07 08:00", "08 08:00", "08 12:00"),
+        ("07 06:30", 4, True, "07 08:00", "07 08:00", "07 12:00"),
+        ("05 13:15", 5, True, "05 08:00", "06 13:00", "06 18:00"),
+        ("05 08:00", 5, False, "05 08:00", "06 14:00", "06 19:00"),
+    ],
+)
+def test_stored_hourly_schedule_survives_restore_preview_and_text_edit(
+    edit_now, paused_scheduler, start, hours, window, visible, first, second
+) -> None:
+    def local(value):
+        return datetime.fromisoformat(f"2026-12-{value}").replace(tzinfo=TIMEZONE)
+
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        start_at=local(start),
+        interval_hours=hours,
+        window_start="08:00" if window else None,
+        window_end="22:00" if window else None,
+        timezone=TIMEZONE_NAME,
+    )
+    database_module.init_db()
+    bot = object()
+
+    def restore():
+        stored = api_module.get_active_reminder_for_chat(
+            reminder_id=reminder_id, chat_id=100
+        )
+        assert stored.start_at == local(start)
+        assert scheduler_module.reconcile_reminder_job(bot, stored, now=edit_now)
+        job = paused_scheduler.get_job(str(reminder_id))
+        assert job.next_run_time == local(first)
+        assert job.trigger.get_next_fire_time(job.next_run_time, edit_now) == local(
+            second
+        )
+        if window:
+            night = local(first).replace(hour=23)
+            next_morning = night.replace(hour=8) + timedelta(days=1)
+            assert job.trigger.get_next_fire_time(None, night) == next_morning
+        [item] = api_module.get_tma_reminders(chat_id=100)
+        assert item.start_at == local(visible)
+        assert item.next_run_at == local(first)
+        return item
+
+    original = restore()
+    request = ReminderUpdateRequest(
+        expected_revision=original.revision,
+        reminder_text="Пора отдохнуть",
+        schedule_type=original.schedule_type,
+        start_at=original.start_at.replace(tzinfo=None),
+        timezone_name=original.timezone_name,
+        interval_hours=original.interval_hours,
+        window_end=original.window_end,
+    )
+    preview = preview_tma_reminder(
+        ReminderPreviewRequest(reminder_id=reminder_id, **request.model_dump()),
+        _chat_id=100,
+    )
+    assert preview.start_at == local(visible)
+    assert preview.next_run_at == local(first)
+    saved = api_module.update_tma_reminder(reminder_id, request, 100, bot)
+    paused_scheduler.remove_job(str(reminder_id))
+    assert restore() == saved
+
+    # Choosing a new start replaces the old first-day cutoff, even when the
+    # original date was in the past or the first delivery had been deferred.
+    changed = request.model_copy(
+        update={
+            "expected_revision": saved.revision,
+            "start_at": local("06 09:15").replace(tzinfo=None),
+            "interval_hours": 5,
+        }
+    )
+    rescheduled = api_module.update_tma_reminder(reminder_id, changed, 100, bot)
+    assert rescheduled.start_at == local("06 09:15")
+    assert rescheduled.next_run_at == local("06 14:15")
+    assert rescheduled.window_end == original.window_end
 
 
 def test_yearly_time_edits_keep_first_date_through_save_and_restore(

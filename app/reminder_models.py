@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 
 from app.constants import REMINDER_KIND_TEXT
 
@@ -51,6 +52,17 @@ class ReminderReadData:
     interval_hours: int | None = None
     window_start: str | None = None
     window_end: str | None = None
+
+
+def schedule_start_at(data: ReminderCreateData | ReminderReadData) -> datetime:
+    """Expose the selected start, independently of any first-day lower bound."""
+    if data.schedule_type != "every_hours" or data.window_start is None:
+        return data.start_at
+    return datetime.combine(
+        data.start_at.date(),
+        time.fromisoformat(data.window_start),
+        ZoneInfo(data.timezone_name),
+    )
 
 
 def hourly_fields(

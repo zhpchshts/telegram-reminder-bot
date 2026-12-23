@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 import logging
 from pathlib import Path
@@ -45,7 +46,12 @@ from app.api_models import (
 from app.config import API_ALLOWED_ORIGINS
 from app.constants import SQLITE_INT64_MAX
 from app.database import check_required_database_schema
-from app.reminder_models import ReminderCreateData, ReminderReadData, hourly_fields
+from app.reminder_models import (
+    ReminderCreateData,
+    ReminderReadData,
+    hourly_fields,
+    schedule_start_at,
+)
 from app.reminder_service import (
     ReminderIdempotencyConflictError,
     ReminderIdempotencyPendingError,
@@ -344,7 +350,6 @@ def build_repeating_reminder_update_request(
         start_at=schedule_start_at,
         timezone_name=request.timezone_name,
         interval_hours=request.interval_hours,
-        window_start=request.window_start,
         window_end=request.window_end,
         interval_days=request.interval_days,
         interval_weeks=request.interval_weeks,
@@ -366,6 +371,28 @@ def build_validated_reminder_update_data(
 
     if current_reminder.schedule_type == "once":
         return build_validated_reminder_create_data(request)
+
+    if current_reminder.schedule_type == "every_hours":
+        data = build_validated_reminder_create_data(request, allow_past_start_at=True)
+        original = schedule_start_at(current_reminder)
+        if (
+            data.timezone_name == current_reminder.timezone_name
+            and data.start_at.replace(tzinfo=None) == original.replace(tzinfo=None)
+            and (
+                request.start_at.tzinfo is None
+                or data.start_at.utcoffset() == original.utcoffset()
+            )
+            and data.interval_hours == current_reminder.interval_hours
+            and data.window_end == current_reminder.window_end
+        ):
+            # Text and completion edits must preserve both the interval phase
+            # and a deferred first delivery on the original start date.
+            return replace(data, start_at=current_reminder.start_at)
+        if is_start_at_in_past(data):
+            raise HTTPException(
+                status_code=400, detail="start_at must be in the future."
+            )
+        return data
 
     try:
         repeating_request = build_repeating_reminder_update_request(
@@ -594,6 +621,10 @@ def build_validated_reminder_create_data(
 ) -> ReminderCreateData:
     try:
         data = build_reminder_create_data(request)
+    except OverflowError as error:
+        raise HTTPException(
+            status_code=400, detail="start_at is out of range."
+        ) from error
     except (ZoneInfoNotFoundError, ValueError) as error:
         raise HTTPException(
             status_code=400,

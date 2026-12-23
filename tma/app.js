@@ -6,6 +6,7 @@ function refreshTelegramWebApp() {
 }
 
 const DEFAULT_START_OFFSET_MINUTES = 5;
+const HOURLY_DATE_ERROR = "Выбери сегодня или более позднюю дату.";
 const THEME_STORAGE_KEY = "telegram-reminder-theme";
 const DARK_THEME_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const TELEGRAM_INIT_DATA_QUERY_PARAM = "tgWebAppData";
@@ -168,6 +169,9 @@ const state = {
   returnFocusTarget: "create",
   openActionBlock: null,
   editingReminderRevision: null,
+  startDateEdited: false,
+  startTimeEdited: false,
+  usingHourlyDefaults: false,
   pendingCreateRequest: null,
   hasLocalErrors: false,
   serverValidation: null,
@@ -249,13 +253,14 @@ const elements = {
   scheduleHint: byId("schedule-hint"),
   startAtError: byId("start-at-error"),
   nextNotificationField: byId("next-notification-field"),
+  nextNotificationLabel: byId("next-notification-label"),
   nextNotificationValue: byId("next-notification-value"),
   timezoneName: byId("timezone-name"),
   hourlyFields: byId("hourly-fields"),
+  hourlyLimit: byId("hourly-limit"),
   intervalHours: byId("interval-hours"),
   useHourlyWindow: byId("use-hourly-window"),
   hourlyWindowFields: byId("hourly-window-fields"),
-  windowStart: byId("window-start"),
   windowEnd: byId("window-end"),
   intervalDays: byId("interval-days"),
   intervalWeeks: byId("interval-weeks"),
@@ -268,6 +273,7 @@ const elements = {
   completionEditHint: byId("completion-edit-hint"),
   requiresCompletion: byId("requires-completion"),
   completionRepeatField: byId("completion-repeat-field"),
+  hourlyCompletionHint: byId("hourly-completion-hint"),
   completionRepeatInterval: byId("completion-repeat-interval"),
   autoDeleteTooltip: byId("auto-delete-tooltip"),
   deleteAfterTwoDays: byId("delete-after-two-days"),
@@ -531,29 +537,32 @@ function usesStartDateAsLowerBound() {
   return ["every_week", "monthly_weekday", "monthly_day"].includes(elements.scheduleType.value);
 }
 
+function isHourlyReminder() {
+  return elements.scheduleType.value === "every_hours";
+}
+
 function usesHourlyWindow() {
-  return elements.scheduleType.value === "every_hours" && elements.useHourlyWindow.checked;
+  return isHourlyReminder() && elements.useHourlyWindow.checked;
 }
 
 function updateStartAtFields() {
   const isRecurringEdit = isRepeatingEdit();
-  const hasHourlyWindow = usesHourlyWindow();
+  const isHourly = isHourlyReminder();
   const shouldShowYearlyDate =
     isRecurringEdit && isYearlyDateReminder();
 
   if (elements.startAtLabel) {
-    elements.startAtLabel.hidden = isRecurringEdit;
-    elements.startAtLabel.textContent = hasHourlyWindow ? "Начать не раньше"
-      : usesStartDateAsLowerBound() ? "Дата начала и время напоминания"
+    elements.startAtLabel.hidden = isRecurringEdit || isHourly;
+    elements.startAtLabel.textContent = usesStartDateAsLowerBound() ? "Дата начала и время напоминания"
       : isRepeatingReminder() ? "Дата и время первого напоминания" : "Когда напомнить";
   }
 
   if (elements.startDateField) {
-    elements.startDateField.hidden = isRecurringEdit;
+    elements.startDateField.hidden = isRecurringEdit && !isHourly;
   }
 
   if (elements.startDate) {
-    elements.startDate.disabled = isRecurringEdit;
+    elements.startDate.disabled = isRecurringEdit && !isHourly;
   }
 
   if (elements.yearlyDateField) {
@@ -577,19 +586,18 @@ function updateStartAtFields() {
   }
 
   if (elements.startDateLabel) {
-    elements.startDateLabel.textContent = hasHourlyWindow || usesStartDateAsLowerBound()
-      ? "Дата начала"
-      : "Дата напоминания";
+    elements.startDateLabel.textContent = isHourly ? "С какого дня"
+      : usesStartDateAsLowerBound() ? "Дата начала" : "Дата напоминания";
   }
 
   if (elements.startTimeLabel) {
-    elements.startTimeLabel.textContent = hasHourlyWindow
-      ? "Время начала в первый день"
+    elements.startTimeLabel.textContent = isHourly
+      ? "Во сколько начинать"
       : "Время напоминания";
   }
 
-  setFieldLabelVisibility(elements.startDateLabel, false);
-  setFieldLabelVisibility(elements.startTimeLabel, isRecurringEdit);
+  setFieldLabelVisibility(elements.startDateLabel, isHourly);
+  setFieldLabelVisibility(elements.startTimeLabel, isRecurringEdit || isHourly);
 
   if (shouldShowYearlyDate) {
     syncYearlyDateControlsFromStartDate();
@@ -867,7 +875,7 @@ function getStartAtFocusTarget() {
     return elements.yearlyMonth || elements.startTime || elements.startAt;
   }
 
-  if (isRepeatingEdit()) {
+  if (isRepeatingEdit() && !isHourlyReminder()) {
     return elements.startTime || elements.startAt;
   }
 
@@ -951,8 +959,7 @@ const VALIDATION_FIELD_LABELS = {
   start_at: "Дата и время напоминания",
   timezone_name: "Часовой пояс",
   interval_hours: "Раз в сколько часов",
-  window_start: "С",
-  window_end: "До",
+  window_end: "До скольки напоминать",
   interval_days: "Раз в сколько дней",
   interval_weeks: "Раз в сколько недель",
   day_of_week: "День недели",
@@ -1127,7 +1134,11 @@ function handleError(error) {
   }
   if (isStartAtPastError(error)) {
     hideStatus();
-    setStartAtError(buildStartAtPastMessage());
+    if (isHourlyReminder()) {
+      setStartAtError(HOURLY_DATE_ERROR, [elements.startDate]);
+    } else {
+      setStartAtError(buildStartAtPastMessage());
+    }
     focusStartAtField();
     return;
   }
@@ -1203,6 +1214,12 @@ function getCompletionLabel(reminder) {
   return `${frequency} до выполнения`;
 }
 
+function getNotificationLabel(first) {
+  const scheduled = isHourlyReminder() && elements.requiresCompletion.checked;
+  if (first) return scheduled ? "Первое по расписанию" : "Первое напоминание";
+  return scheduled ? "Следующее по расписанию" : "Следующее напоминание";
+}
+
 function showPreview(preview) {
   const timezoneName =
     preview.timezone_name ||
@@ -1212,13 +1229,13 @@ function showPreview(preview) {
   const label = createTextElement(
     "div",
     "preview-label",
-    isRecurringEdit ? "Следующее напоминание" : "Первое напоминание",
+    getNotificationLabel(!isRecurringEdit),
   );
   label.prepend(createIcon("eye"));
 
   const next = document.createElement("div");
   next.className = "preview-next reminder-next-run";
-  const delivery = isRecurringEdit
+  const delivery = isRecurringEdit || isHourlyReminder()
     ? preview.next_run_at
     : preview.next_run_at || preview.start_at;
   if (delivery) {
@@ -1390,6 +1407,8 @@ function updateCompletionFields() {
   }
 
   const isEnabled = Boolean(elements.requiresCompletion?.checked) && !isWeather;
+  elements.hourlyCompletionHint.hidden = !isHourlyReminder() || !isEnabled;
+  elements.nextNotificationLabel.textContent = getNotificationLabel(false);
   if (elements.autoDeleteTooltip) {
     elements.autoDeleteTooltip.textContent = isEnabled
       ? "Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки."
@@ -1657,7 +1676,7 @@ function getHourlyScheduleHint() {
   }
 
   const interval = elements.intervalHours.valueAsNumber;
-  const start = elements.windowStart.value;
+  const start = elements.startTime.value;
   const end = elements.windowEnd.value;
   if (!elements.intervalHours.validity.valid || !interval || !start || !end || start >= end) {
     return "";
@@ -1947,8 +1966,16 @@ function createReminderRow(className, icon, label) {
   return row;
 }
 
-function appendCardDelivery(container, value, timezoneName) {
-  container.append(createIcon("clock"), createCardTime(value, timezoneName));
+function appendCardDelivery(container, value, timezoneName, scheduled = false) {
+  const time = createCardTime(value, timezoneName);
+  container.append(createIcon("clock"));
+  if (scheduled) {
+    const label = createTextElement("span", "scheduled-time", "По расписанию ");
+    label.append(time);
+    container.append(label);
+  } else {
+    container.append(time);
+  }
   if (shouldShowTimezoneSuffix(timezoneName)) {
     container.append(
       " ",
@@ -2019,8 +2046,9 @@ function createReminderCard(reminder) {
   if (reminder.schedule_type === "once" && reminder.awaiting_completion) {
     nextRun.append(createIcon("wait"), "Ожидает выполнения");
   } else if (reminder.next_run_at) {
-    appendCardDelivery(nextRun, reminder.next_run_at, timezoneName);
-    nextRunLabel = "Напомню в ";
+    const scheduled = reminder.schedule_type === "every_hours" && reminder.requires_completion;
+    appendCardDelivery(nextRun, reminder.next_run_at, timezoneName, scheduled);
+    nextRunLabel = scheduled ? "" : "Напомню в ";
   } else {
     nextRun.textContent = "Следующее напоминание не запланировано";
   }
@@ -2136,6 +2164,7 @@ function updateConditionalFields() {
   const scheduleType = elements.scheduleType.value;
   const fieldScheduleTypes = [
     [elements.hourlyFields, "every_hours"],
+    [elements.hourlyLimit, "every_hours"],
     [elements.intervalDaysField, "every_days"],
     [elements.weeklyFields, "every_week"],
     [elements.monthlyWeekdayFields, "monthly_weekday"],
@@ -2149,7 +2178,6 @@ function updateConditionalFields() {
     }
   }
   elements.hourlyWindowFields.hidden = !usesHourlyWindow();
-  elements.windowStart.disabled = elements.hourlyWindowFields.hidden;
   elements.windowEnd.disabled = elements.hourlyWindowFields.hidden;
 }
 
@@ -2205,7 +2233,6 @@ function buildPreviewPayload() {
 function applySchedulePayload(payload, scheduleType) {
   if (scheduleType === "every_hours") {
     payload.interval_hours = numberOrNull(elements.intervalHours.value);
-    payload.window_start = usesHourlyWindow() ? elements.windowStart.value : null;
     payload.window_end = usesHourlyWindow() ? elements.windowEnd.value : null;
   }
 
@@ -2274,7 +2301,7 @@ function getStartAtValidationMessage(missing) {
     }
   }
 
-  if (!isRepeatingEdit()) {
+  if (!isRepeatingEdit() || isHourlyReminder()) {
     return "Выбери дату и время напоминания.";
   }
 
@@ -2318,6 +2345,8 @@ function showReminderErrors(errors, { reveal, unassigned = [] }) {
   for (const [field, message] of errors) {
     if (field === elements.startAt) {
       setStartAtError(message, getMissingStartAtFields());
+    } else if (field === elements.startDate) {
+      setStartAtError(message, [field]);
     } else if (field !== elements.timezoneName) {
       setFieldError(field, message);
     }
@@ -2404,15 +2433,23 @@ function getReminderFormErrors() {
 
 function addScheduleValidationErrors(errors, scheduleType) {
   if (scheduleType === "every_hours") {
+    // The server can confirm a successful create even if a retry crosses midnight.
+    const retry = state.pendingCreateRequest &&
+      state.pendingCreateRequest.fingerprint === JSON.stringify(buildRequestPayload());
+    if (
+      !retry && elements.startAt.value && elements.startDate.value < todayInReminderTimezone() &&
+      !hourlyScheduleUnchanged()
+    ) {
+      errors.set(elements.startDate, HOURLY_DATE_ERROR);
+    }
     if (!isPositiveIntegerValue(elements.intervalHours.value)) {
       errors.set(elements.intervalHours, "Введи целое число от 1.");
     } else if (elements.intervalHours.validity.rangeOverflow) {
       errors.set(elements.intervalHours, `Введи число не больше ${elements.intervalHours.max}.`);
     }
     if (usesHourlyWindow()) {
-      const start = elements.windowStart.value;
+      const start = elements.startTime.value;
       const end = elements.windowEnd.value;
-      if (!start) errors.set(elements.windowStart, "Укажи время начала.");
       if (!end) {
         errors.set(elements.windowEnd, "Укажи время окончания.");
       } else if (start >= end) {
@@ -2459,13 +2496,66 @@ function setDefaultStartAtIfEmpty() {
   }
 }
 
-function setDefaultStartAt() {
+function todayInReminderTimezone() {
+  const timezoneName = elements.timezoneName.value || state.context?.timezone_name;
+  return toDateTimeLocalValue(new Date(), timezoneName).slice(0, 10);
+}
+
+function defaultStartAt() {
+  if (isHourlyReminder()) {
+    return `${todayInReminderTimezone()}T08:00`;
+  }
   const date = new Date();
   date.setMinutes(date.getMinutes() + DEFAULT_START_OFFSET_MINUTES);
   date.setSeconds(0, 0);
 
   const timezoneName = elements.timezoneName.value || state.context?.timezone_name;
-  setStartAtValue(toDateTimeLocalValue(date, timezoneName));
+  return toDateTimeLocalValue(date, timezoneName);
+}
+
+function setDefaultStartAt() {
+  state.startDateEdited = false;
+  state.startTimeEdited = false;
+  state.usingHourlyDefaults = isHourlyReminder();
+  setStartAtValue(defaultStartAt());
+}
+
+function updateStartDefaultsForSchedule() {
+  if (isEditMode() || state.usingHourlyDefaults === isHourlyReminder()) return;
+  state.usingHourlyDefaults = isHourlyReminder();
+  const [date, time] = defaultStartAt().split("T");
+  if (!state.startDateEdited) elements.startDate.value = date;
+  if (!state.startTimeEdited) elements.startTime.value = time;
+  syncStartAtFromParts();
+}
+
+function getEditedHourlyReminder() {
+  if (!isEditMode() || !isHourlyReminder()) return null;
+  return state.reminders.find((item) => String(item.id) === elements.reminderId.value);
+}
+
+function hourlyTimingChanged(original) {
+  return elements.startTime.value !== original.start_at.slice(11, 16) ||
+    elements.intervalHours.valueAsNumber !== original.interval_hours ||
+    (usesHourlyWindow() ? elements.windowEnd.value : null) !== (original.window_end || null);
+}
+
+function hourlyScheduleUnchanged() {
+  const original = getEditedHourlyReminder();
+  return original && elements.startDate.value === original.start_at.slice(0, 10) &&
+    !hourlyTimingChanged(original);
+}
+
+function updateHourlyStartDate() {
+  const original = getEditedHourlyReminder();
+  if (!original || state.startDateEdited) return;
+  const date = original.start_at.slice(0, 10);
+  const today = todayInReminderTimezone();
+  if (date < today) {
+    // Reverting the timing also restores the saved anchor for a text-only edit.
+    elements.startDate.value = hourlyTimingChanged(original) ? today : date;
+    syncStartAtFromParts();
+  }
 }
 
 function openCreateForm() {
@@ -2503,6 +2593,7 @@ function closeSettings() {
 
 function startEdit(reminder) {
   elements.completionEditHint.hidden = !reminder.awaiting_completion;
+  state.startDateEdited = false;
   state.pendingCreateRequest = null;
   state.editingReminderRevision = Number(reminder.revision);
   elements.reminderId.value = reminder.id;
@@ -2522,8 +2613,7 @@ function startEdit(reminder) {
   );
   elements.timezoneName.value = reminder.timezone_name;
   elements.intervalHours.value = reminder.interval_hours || "";
-  elements.useHourlyWindow.checked = Boolean(reminder.window_start && reminder.window_end);
-  elements.windowStart.value = reminder.window_start || elements.windowStart.defaultValue;
+  elements.useHourlyWindow.checked = Boolean(reminder.window_end);
   elements.windowEnd.value = reminder.window_end || elements.windowEnd.defaultValue;
   elements.intervalDays.value = reminder.interval_days || "";
   elements.intervalWeeks.value = reminder.interval_weeks || "";
@@ -3225,7 +3315,6 @@ function isReminderScheduleField(element) {
     elements.yearlyDay,
     elements.intervalHours,
     elements.useHourlyWindow,
-    elements.windowStart,
     elements.windowEnd,
     elements.intervalDays,
     elements.intervalWeeks,
@@ -3238,6 +3327,11 @@ function isReminderScheduleField(element) {
 
 function handleReminderFormChange(event) {
   hidePreview();
+
+  if (event.target === elements.startDate) state.startDateEdited = true;
+  if (event.target === elements.startTime) state.startTimeEdited = true;
+  const scheduleChanged = isReminderScheduleField(event.target);
+  if (scheduleChanged) updateHourlyStartDate();
 
   if (state.hasLocalErrors) {
     validateReminderForm({ reveal: false });
@@ -3265,7 +3359,7 @@ function handleReminderFormChange(event) {
     }
   }
 
-  if (isReminderScheduleField(event.target)) {
+  if (scheduleChanged) {
     renderScheduleHint();
     markNextNotificationForPreview();
   }
@@ -3313,7 +3407,7 @@ on(elements.chatTimezoneName, "invalid", (event) => {
 });
 for (const field of [
   elements.reminderText, elements.startDate, elements.startTime,
-  elements.intervalHours, elements.windowStart, elements.windowEnd,
+  elements.intervalHours, elements.windowEnd,
   elements.intervalDays, elements.intervalWeeks,
 ]) {
   on(field, "invalid", (event) => {
@@ -3332,14 +3426,15 @@ on(elements.yearlyMonth, "change", () => {
 });
 on(elements.yearlyDay, "change", clearStartAtErrorAndSync);
 on(elements.scheduleType, "change", () => {
+  updateStartDefaultsForSchedule();
   updateConditionalFields();
+  updateCompletionFields();
   updateFormEditability();
   renderStartAtHint();
   hidePreview();
 });
 on(elements.useHourlyWindow, "change", () => {
   updateConditionalFields();
-  updateStartAtFields();
 });
 on(elements.reminderKind, "change", () => {
   updateReminderKindFields();

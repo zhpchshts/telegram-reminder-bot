@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import database
+from app.reminder_mapping import build_reminder_read_data
+from app.scheduler import get_latest_unhandled_run_at
 
 
 def use_test_db(monkeypatch, tmp_path):
@@ -2169,6 +2171,86 @@ def test_mark_reminder_as_missed_hides_it_from_active(monkeypatch, tmp_path) -> 
 
     assert database.get_active_reminder_from_db(reminder_id) is None
     assert database.get_all_active_reminders() == []
+
+
+@pytest.mark.parametrize("windowed", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "microsecond", "due_now"),
+    [
+        ("create", 0, True),
+        ("create", 1, False),
+        ("change_time", 0, True),
+        ("change_time", 750_000, False),
+        ("edit_after_send", 0, False),
+        ("edit_after_send", 750_000, False),
+    ],
+)
+def test_hourly_tracking_starts_at_revision_time(
+    monkeypatch, tmp_path, windowed, operation, microsecond, due_now
+) -> None:
+    use_test_db(monkeypatch, tmp_path)
+    noon = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+    saved_at = noon.replace(microsecond=microsecond)
+
+    class Clock(datetime):
+        current = saved_at if operation == "create" else noon - timedelta(hours=5)
+
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+            )
+
+    monkeypatch.setattr(database, "datetime", Clock)
+    schedule = {
+        "chat_id": 100,
+        "schedule_type": "every_hours",
+        "interval_hours": 4,
+        "timezone": "UTC",
+    }
+    start_hour = 9 if operation == "change_time" else 8
+    if windowed:
+        schedule.update(window_start=f"{start_hour:02}:00", window_end="18:00")
+    reminder_id = database.create_reminder_in_db(
+        **schedule,
+        start_at=noon.replace(hour=start_hour),
+        reminder_text="Перерыв",
+    )
+    if operation == "edit_after_send":
+        sent_at = noon.replace(microsecond=min(microsecond, 100_000))
+        Clock.current = sent_at
+        assert database.mark_reminder_occurrence_handled(
+            reminder_id, noon, expected_revision=1, sent_at=sent_at
+        )
+        stored = database.get_active_reminder_from_db(reminder_id)
+        assert stored["last_handled_scheduled_for_utc"] == noon.isoformat()
+        assert stored["last_sent_at_utc"] == noon.isoformat()
+    if operation != "create":
+        Clock.current = saved_at
+        if windowed:
+            schedule["window_start"] = "08:00"
+        for revision in (1, 2):
+            assert database.update_reminder_in_db(
+                **schedule,
+                start_at=noon.replace(hour=8),
+                reminder_id=reminder_id,
+                reminder_text=f"Перерыв на чай {revision}",
+                expected_revision=revision,
+            )
+    reminder = build_reminder_read_data(
+        database.get_active_reminder_from_db(reminder_id)
+    )
+    assert reminder.last_handled_scheduled_for_utc is None
+    assert reminder.delivery_tracking_started_at_utc == (
+        saved_at + timedelta(microseconds=1)
+        if operation == "edit_after_send" and microsecond == 0
+        else saved_at
+    )
+    assert get_latest_unhandled_run_at(reminder, now=noon + timedelta(minutes=1)) == (
+        noon if due_now else None
+    )
+    following = noon + timedelta(hours=4)
+    assert get_latest_unhandled_run_at(reminder, now=following) == following
 
 
 @pytest.mark.parametrize("idempotent", [False, True])

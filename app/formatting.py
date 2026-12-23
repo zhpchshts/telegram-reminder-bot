@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram.utils.formatting import Italic, Text
 
+from app.calendar_trigger import iter_hourly_window_times
 from app.constants import (
     COMPLETION_REPEAT_INTERVAL_OPTIONS,
     LAST_DAY_OF_MONTH,
@@ -14,7 +15,7 @@ from app.constants import (
     WEEKDAY_NAMES_RU_PLURAL,
     WEEKDAY_NAMES_RU_SINGLE,
 )
-from app.reminder_models import ReminderReadData, hourly_fields
+from app.reminder_models import ReminderReadData, hourly_fields, schedule_start_at
 
 LATE_REMINDER_NOTICE_THRESHOLD = timedelta(minutes=5)
 
@@ -88,6 +89,9 @@ def format_period_line(
             "каждый час" if interval_hours == 1 else f"раз в {interval_hours} {unit}"
         )
         if window_start is not None:
+            slots = iter_hourly_window_times(interval_hours, window_start, window_end)
+            if len(tuple(slots)) == 1:
+                return f"ежедневно в {window_start}"
             return f"{period} с {window_start} до {window_end}"
         return period
 
@@ -167,7 +171,7 @@ def format_reminder_read_data_for_list(
         )
     )
     first_run = html.escape(
-        format_datetime_ru(reminder.start_at, reminder.timezone_name)
+        format_datetime_ru(schedule_start_at(reminder), reminder.timezone_name)
     )
     next_run = html.escape(next_run_line)
     if reminder.schedule_type == "once" and reminder.awaiting_completion:
@@ -182,7 +186,11 @@ def format_reminder_read_data_for_list(
             period += f"\nДо выполнения — {repeat}"
     timezone_name = html.escape(reminder.timezone_name)
 
-    start_label = "Начало расписания" if reminder.window_start else "Первое напоминание"
+    start_label = (
+        "Начало расписания"
+        if reminder.schedule_type == "every_hours"
+        else "Первое напоминание"
+    )
     return (
         f"<b>{reminder_text}</b>\n"
         f"{next_run}\n"

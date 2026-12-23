@@ -30,7 +30,12 @@ from app.constants import (
     WEATHER_REMINDER_TEXT_MAX_LENGTH,
 )
 from app.formatting import format_period_line
-from app.reminder_models import ReminderCreateData, ReminderReadData, hourly_fields
+from app.reminder_models import (
+    ReminderCreateData,
+    ReminderReadData,
+    hourly_fields,
+    schedule_start_at,
+)
 from app.schedule_calculations import (
     get_schedule_start_at_on_or_after,
     resolve_local_datetime,
@@ -55,7 +60,6 @@ class ReminderResponse(BaseModel):
     is_repeating: bool
     period: str
     interval_hours: int | None = None
-    window_start: str | None = None
     window_end: str | None = None
     interval_days: int | None = None
     interval_weeks: int | None = None
@@ -92,7 +96,6 @@ class ReminderCreateRequest(StrictRequestModel):
     interval_hours: int | None = Field(
         default=None, strict=True, ge=1, le=MAX_INTERVAL_HOURS
     )
-    window_start: str | None = None
     window_end: str | None = None
     interval_days: int | None = Field(
         default=None,
@@ -109,6 +112,15 @@ class ReminderCreateRequest(StrictRequestModel):
     day_of_week: Literal["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"] | None = None
     month_week_number: int | None = Field(default=None, strict=True, ge=1, le=5)
     month_day: int | None = Field(default=None, strict=True, ge=0, le=31)
+
+    @field_validator("start_at")
+    @classmethod
+    def validate_hourly_minutes(cls, value: datetime, info: ValidationInfo) -> datetime:
+        if info.data.get("schedule_type") == "every_hours" and (
+            value.second or value.microsecond
+        ):
+            raise ValueError("Hourly start_at must use whole minutes.")
+        return value
 
     @field_validator("reminder_text", mode="before")
     @classmethod
@@ -280,6 +292,14 @@ def build_next_run_notice(
     return None
 
 
+def hourly_response_fields(
+    data: ReminderCreateData | ReminderReadData,
+) -> dict[str, int | str | None]:
+    if data.schedule_type != "every_hours":
+        return {}
+    return {"interval_hours": data.interval_hours, "window_end": data.window_end}
+
+
 def build_reminder_response(
     reminder: ReminderReadData,
     *,
@@ -295,7 +315,7 @@ def build_reminder_response(
         "repeat_interval_minutes": reminder.repeat_interval_minutes,
         "awaiting_completion": reminder.awaiting_completion,
         "schedule_type": reminder.schedule_type,
-        "start_at": reminder.start_at,
+        "start_at": schedule_start_at(reminder),
         "timezone_name": reminder.timezone_name,
         "is_repeating": reminder.schedule_type != "once",
         "period": build_reminder_period(
@@ -310,7 +330,7 @@ def build_reminder_response(
             if reminder.schedule_type == "yearly_date"
             else None,
         ),
-        **hourly_fields(reminder),
+        **hourly_response_fields(reminder),
         "interval_days": reminder.interval_days,
         "interval_weeks": reminder.interval_weeks,
         "day_of_week": reminder.day_of_week,
@@ -361,7 +381,11 @@ def build_reminder_create_data(
         start_at=schedule_start_at,
         timezone_name=request.timezone_name,
         interval_hours=request.interval_hours,
-        window_start=request.window_start,
+        window_start=(
+            start_at.strftime("%H:%M")
+            if request.schedule_type == "every_hours" and request.window_end is not None
+            else None
+        ),
         window_end=request.window_end,
         interval_days=request.interval_days,
         interval_weeks=request.interval_weeks,
@@ -417,7 +441,7 @@ def build_reminder_preview_response(
         "requires_completion": data.requires_completion,
         "repeat_interval_minutes": data.repeat_interval_minutes,
         "schedule_type": data.schedule_type,
-        "start_at": data.start_at,
+        "start_at": schedule_start_at(data),
         "timezone_name": data.timezone_name,
         "is_repeating": data.schedule_type != "once",
         "period": (
@@ -470,7 +494,7 @@ def build_created_reminder_response(
         "repeat_interval_minutes": data.repeat_interval_minutes,
         "awaiting_completion": False,
         "schedule_type": data.schedule_type,
-        "start_at": data.start_at,
+        "start_at": schedule_start_at(data),
         "timezone_name": data.timezone_name,
         "is_repeating": data.schedule_type != "once",
         "period": build_reminder_period(
@@ -483,7 +507,7 @@ def build_created_reminder_response(
             month_day=data.month_day,
             start_at=data.start_at if data.schedule_type == "yearly_date" else None,
         ),
-        **hourly_fields(data),
+        **hourly_response_fields(data),
         "interval_days": data.interval_days,
         "interval_weeks": data.interval_weeks,
         "day_of_week": data.day_of_week,

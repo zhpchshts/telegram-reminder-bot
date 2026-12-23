@@ -14,9 +14,11 @@ def validate_hourly_window(window_start: str | None, window_end: str | None) -> 
         if not isinstance(value, str) or not re.fullmatch(
             r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value
         ):
-            raise ValueError("window_start and window_end must both be HH:MM.")
+            raise ValueError("Hourly window times must use HH:MM.")
     if window_start >= window_end:
-        raise ValueError("window_start must be earlier than window_end.")
+        raise ValueError(
+            "window_end must be later than the start time on the same day."
+        )
 
 
 def resolve_local_datetime(

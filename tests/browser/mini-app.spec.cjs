@@ -646,9 +646,7 @@ test('failed delete leaves the error and trigger visible at the end of a long li
   expect(fixture.store.reminders).toHaveLength(15);
 });
 
-test('lost create response retries the same idempotency key without a duplicate', async ({ page, fixture }) => {
-  await openApp(page, fixture);
-  await createDraft(page);
+async function loseCreateResponse(page) {
   // Deliver the request to the fixture, then lose its response at the browser boundary.
   // Destroying a reused HTTP socket alone may trigger a transparent Chromium retry.
   await page.route('**/api/tma/reminders', async (route) => {
@@ -658,6 +656,12 @@ test('lost create response retries the same idempotency key without a duplicate'
   }, { times: 1 });
   await page.locator('#save-button').click();
   await expect(page.locator('#form-status')).toContainText('Снова нажми «Создать» без правок — дубликата не будет.');
+}
+
+test('lost create response retries the same idempotency key without a duplicate', async ({ page, fixture }) => {
+  await openApp(page, fixture);
+  await createDraft(page);
+  await loseCreateResponse(page);
   await expect(page.locator('#reminder-text')).toHaveValue('Купить тестовый чай');
   expect(fixture.store.reminders).toHaveLength(1);
   await page.locator('#save-button').click();
@@ -1417,7 +1421,7 @@ test('320px screen keeps long text, actions and modal within viewport', async ({
 
 for (const [schedule, controls, expected] of [
   ['yearly_date', [], {}],
-  ['every_hours', [['#interval-hours', '5', 'fill']], { interval_hours: 5, window_start: null, window_end: null }],
+  ['every_hours', [['#interval-hours', '5', 'fill']], { interval_hours: 5, window_end: null }],
   ['every_days', [['#interval-days', '3', 'fill']], { interval_days: 3 }],
   ['every_week', [['#interval-weeks', '2', 'fill'], ['#day-of-week', 'MON']], { interval_weeks: 2, day_of_week: 'MON' }],
   ['monthly_weekday', [['#month-week-number', '2'], ['#month-day-of-week', 'FRI']], { month_week_number: 2, day_of_week: 'FRI' }],
@@ -1437,6 +1441,7 @@ for (const [schedule, controls, expected] of [
     const preview = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
     expect(preview).toMatchObject({ schedule_type: schedule, start_at: '2035-05-20T12:00',
       interval_days: null, interval_weeks: null, day_of_week: null, month_week_number: null, month_day: null, ...expected });
+    expect(preview).not.toHaveProperty('window_start');
     await page.locator('#save-button').click();
     await expect(content(page)).toBeVisible();
     await expectIcon(content(page).locator('.reminder-period'), 'repeat');
@@ -1444,7 +1449,12 @@ for (const [schedule, controls, expected] of [
     await content(page).click();
     await expect(page.locator('#schedule-type')).toBeDisabled();
     await expect(page.locator('#reminder-kind')).toBeDisabled();
-    await expect(page.locator('#start-date-field')).toBeHidden();
+    if (schedule === 'every_hours') {
+      await expect(page.locator('#start-date')).toBeVisible();
+      await expect(page.locator('#start-date')).toHaveValue('2035-05-20');
+    } else {
+      await expect(page.locator('#start-date-field')).toBeHidden();
+    }
     await expect(page.locator('#start-time')).toBeVisible();
     for (const [selector, value] of controls) {
       await expect(page.locator(selector)).toHaveValue(value);
@@ -1461,36 +1471,44 @@ for (const [schedule, controls, expected] of [
 }
 
 test('hourly window shows daily times and survives preview, creation and editing', async ({ page, fixture }) => {
+  await page.clock.setFixedTime(new Date('2035-05-20T12:00:00+05:00'));
   await openApp(page, fixture);
   await createDraft(page);
-  const toggle = page.getByRole('switch', { name: 'Напоминать только в указанные часы' });
-  const start = page.locator('#window-start');
+  const toggle = page.getByRole('switch', { name: 'Напоминать только до указанного времени' });
+  const start = page.getByLabel('Во сколько начинать');
   const end = page.locator('#window-end');
   const hint = page.locator('#schedule-hint');
   await expect(page.locator('#hourly-fields')).toBeHidden();
   await page.locator('#schedule-type').selectOption({ label: 'Интервал в часах' });
   await page.locator('#interval-hours').fill('4');
   await expect(toggle).not.toBeChecked();
-  await expect(start).toBeHidden();
+  await expect(start).toHaveValue('12:00');
+  await expect(page.getByLabel('С какого дня')).toBeVisible();
+  await expect(page.locator('#reminder-form input[type="time"]:visible')).toHaveCount(1);
   await expect(end).toBeDisabled();
   await expect(hint).toContainText('круглосуточно');
   await toggle.check();
-  await expect(page.locator('#start-at-label')).toHaveText('Начать не раньше');
-  await expect(start).toHaveValue('08:00');
+  await expect(page.locator('#start-at-label')).toBeHidden();
+  await expect(page.locator('#reminder-form input[type="time"]:visible')).toHaveCount(2);
+  await expect(page.getByLabel('До скольки напоминать')).toBeVisible();
+  await expect(start).toHaveValue('12:00');
   await expect(end).toHaveValue('22:00');
+  await start.fill('08:00');
   await expect(hint).toHaveText('Ежедневно в 08:00, 12:00, 16:00 и 20:00.');
   await start.fill('09:15');
   await end.fill('17:15');
   await expect(hint).toHaveText('Ежедневно в 09:15, 13:15 и 17:15.');
-  const fields = { schedule_type: 'every_hours', interval_hours: 4, window_start: '09:15', window_end: '17:15' };
+  const fields = { schedule_type: 'every_hours', interval_hours: 4, start_at: '2035-05-20T09:15', window_end: '17:15' };
   fixture.store.queueFault('POST', '/api/tma/reminder-preview', { status: 200, body: reminder({
-    ...fields, is_repeating: true, period: 'раз в 4 часа с 09:15 до 17:15', next_run_at: '2035-05-20T13:15:00+05:00',
+    schedule_type: 'every_hours', start_at: '2035-05-20T09:15:00+05:00', is_repeating: true,
+    period: 'раз в 4 часа с 09:15 до 17:15', next_run_at: '2035-05-20T13:15:00+05:00',
   }) });
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview time')).toContainText('13:15');
-  await expect(page.locator('#start-time')).toHaveValue('12:00');
+  await expect(start).toHaveValue('09:15');
   const preview = requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body;
-  expect(preview).toMatchObject({ ...fields, start_at: '2035-05-20T12:00' });
+  expect(preview).toMatchObject(fields);
+  expect(preview).not.toHaveProperty('window_start');
   await page.locator('#save-button').click();
   await content(page).click();
   expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toEqual(preview);
@@ -1507,19 +1525,153 @@ test('hourly window shows daily times and survives preview, creation and editing
   });
   await toggle.uncheck();
   await expect(end).toBeHidden();
-  await expect(page.locator('#start-time-label')).toHaveText('Время напоминания');
+  await expect(start).toHaveValue('09:15');
   await page.locator('#save-button').click();
   await expect(content(page)).toBeVisible();
   expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[1].body).toMatchObject({
-    interval_hours: 3, window_start: null, window_end: null, expected_revision: 2,
+    interval_hours: 3, start_at: '2035-05-20T09:15', window_end: null, expected_revision: 2,
   });
-  await createDraft(page);
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[1].body).not.toHaveProperty('window_start');
+  await page.locator('#create-reminder-button').click();
   await page.locator('#schedule-type').selectOption('every_hours');
   await expect(toggle).not.toBeChecked();
   await expect(page.locator('#interval-hours')).toHaveValue('');
   await toggle.check();
   await expect(start).toHaveValue('08:00');
   await expect(end).toHaveValue('22:00');
+});
+
+test('hourly defaults use today in the chat even just before midnight and preserve manual edits', async ({ page, fixture }) => {
+  // The browser is already on May 21, and the usual five-minute offset rolls over too.
+  await page.clock.setFixedTime(new Date('2035-05-20T23:57:00+03:00'));
+  fixture.store.reset({ timezone: 'Europe/Moscow' });
+  await openApp(page, fixture);
+  await page.locator('#create-reminder-button').click();
+  await page.locator('#reminder-text').fill('Размяться');
+  const schedule = page.locator('#schedule-type');
+  const date = page.locator('#start-date');
+  const time = page.locator('#start-time');
+  await expect(date).toHaveValue('2035-05-21');
+  await expect(time).toHaveValue('00:02');
+  await schedule.selectOption('every_hours');
+  await expect(date).toHaveValue('2035-05-20');
+  await expect(time).toHaveValue('08:00');
+  await page.locator('#interval-hours').fill('5');
+  await schedule.selectOption('once');
+  await expect(date).toHaveValue('2035-05-21');
+  await expect(time).toHaveValue('00:02');
+  await time.fill('07:25');
+  await schedule.selectOption('every_hours');
+  await expect(date).toHaveValue('2035-05-20');
+  await expect(time).toHaveValue('07:25');
+  await date.fill('2035-05-19');
+  await page.locator('#preview-button').click();
+  await expectInlineError(page, 'start-date', 'Выбери сегодня или более позднюю дату.', 'start-at-error');
+  await expect(time).not.toHaveAttribute('aria-invalid', 'true');
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
+  await date.fill('2035-05-20');
+  await schedule.selectOption('every_days');
+  await schedule.selectOption('every_hours');
+  await expect(date).toHaveValue('2035-05-20');
+  await expect(time).toHaveValue('07:25');
+  await page.locator('#save-button').click();
+  await expect(content(page)).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toMatchObject({
+    timezone_name: 'Europe/Moscow', start_at: '2035-05-20T07:25', interval_hours: 5, window_end: null,
+  });
+});
+
+test('hourly retries across midnight keep the original day and idempotency key', async ({ page, fixture }) => {
+  await page.clock.setFixedTime(new Date('2035-05-20T23:59:00+05:00'));
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#schedule-type').selectOption('every_hours');
+  await page.locator('#interval-hours').fill('2');
+  await loseCreateResponse(page);
+  await page.clock.setFixedTime(new Date('2035-05-21T00:01:00+05:00'));
+  await page.locator('#save-button').click();
+  await expect(content(page)).toBeVisible();
+  const attempts = requests(fixture, 'POST', '/api/tma/reminders');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1].idempotencyKey).toBe(attempts[0].idempotencyKey);
+  expect(attempts[1].body).toEqual(attempts[0].body);
+  expect(fixture.store.reminders).toHaveLength(1);
+});
+
+test('hourly edits preserve an old anchor until the timing changes, using the reminder timezone', async ({ page, fixture }) => {
+  await page.clock.setFixedTime(new Date('2035-05-20T23:57:00+03:00'));
+  fixture.store.reset({ reminders: [reminder({
+    schedule_type: 'every_hours', is_repeating: true, interval_hours: 5, window_end: null,
+    timezone_name: 'Europe/Moscow', start_at: '2035-05-10T08:15:00+03:00',
+    next_run_at: '2035-05-21T04:15:00+03:00',
+  })] });
+  await openApp(page, fixture);
+  await content(page).click();
+  const date = page.locator('#start-date');
+  const time = page.locator('#start-time');
+  const hours = page.locator('#interval-hours');
+  const toggle = page.locator('#use-hourly-window');
+  await expect(date).toHaveValue('2035-05-10');
+  await expect(time).toHaveValue('08:15');
+  await page.locator('#reminder-text').fill('Только новый текст');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview')).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[0].body.start_at).toBe('2035-05-10T08:15');
+  await page.locator('#save-button').click();
+  await content(page).click();
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[0].body.start_at).toBe('2035-05-10T08:15');
+  await hours.fill('3');
+  await expect(date).toHaveValue('2035-05-20');
+  await hours.fill('5');
+  await expect(date).toHaveValue('2035-05-10');
+  await toggle.check();
+  await expect(date).toHaveValue('2035-05-20');
+  await toggle.uncheck();
+  await expect(date).toHaveValue('2035-05-10');
+  await time.fill('07:45');
+  await expect(date).toHaveValue('2035-05-20');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview')).toBeVisible();
+  expect(requests(fixture, 'POST', '/api/tma/reminder-preview')[1].body.start_at).toBe('2035-05-20T07:45');
+  await date.fill('2035-05-25');
+  await hours.fill('2');
+  await expect(date).toHaveValue('2035-05-25');
+  await page.locator('#save-button').click();
+  await content(page).click();
+  expect(requests(fixture, 'PUT', '/api/tma/reminders/1')[1].body).toMatchObject({
+    start_at: '2035-05-25T07:45', interval_hours: 2,
+  });
+  await time.fill('09:05');
+  await expect(date).toHaveValue('2035-05-25');
+});
+
+test('hourly completion keeps the repeat interval and distinguishes scheduled notifications', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await openApp(page, fixture);
+  await createDraft(page);
+  await page.locator('#requires-completion').check();
+  const repeat = page.locator('#completion-repeat-interval');
+  await repeat.selectOption('120');
+  await page.locator('#schedule-type').selectOption('every_hours');
+  await page.locator('#interval-hours').fill('1');
+  await page.locator('#use-hourly-window').check();
+  await expect(repeat).toHaveValue('120');
+  await expect(page.locator('#hourly-completion-hint')).toBeVisible();
+  await expect(page.locator('#hourly-completion-hint')).toContainText('по расписанию, повторы предыдущего прекратятся');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview .preview-label')).toHaveText('Первое по расписанию');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.locator('#save-button').click();
+  await expect(content(page).locator('.reminder-next-run')).toContainText('По расписанию');
+  await expect(content(page)).toHaveAccessibleName(/По расписанию/);
+  await content(page).click();
+  await expect(page.locator('#next-notification-label')).toHaveText('Следующее по расписанию');
+  await expect(repeat).toHaveValue('120');
+  await page.locator('#preview-button').click();
+  await expect(page.locator('#preview .preview-label')).toHaveText('Следующее по расписанию');
+  await page.locator('#requires-completion').uncheck();
+  await expect(page.locator('#next-notification-label')).toHaveText('Следующее напоминание');
+  await expect(page.locator('#completion-repeat-hint')).toBeHidden();
 });
 
 test('hourly intervals and time boundaries are validated before making requests', async ({ page, fixture }) => {
@@ -1532,9 +1684,19 @@ test('hourly intervals and time boundaries are validated before making requests'
   await page.locator('#save-button').click();
   await expectInlineError(page, 'interval-hours', 'Введи целое число от 1.');
   await hours.fill('876001');
-  await expectInlineError(page, 'interval-hours', 'Введи число не больше 876000.');
-  await hours.fill('1');
+  await expectInlineError(page, 'interval-hours', 'Введи число не больше 23.');
+  await hours.fill('24');
+  await expectInlineError(page, 'interval-hours', 'Введи число не больше 23.');
+  await hours.fill('23');
+  await expect(hours).not.toHaveAttribute('aria-invalid', 'true');
+  await page.locator('#start-time').fill('08:00');
   await page.locator('#use-hourly-window').check();
+  expect(await page.locator('#schedule-hint').textContent()).toBe('Ежедневно в 08:00.');
+  await hours.fill('1');
+  await end.fill('08:59');
+  await expect(page.locator('#schedule-hint')).toHaveText('Ежедневно в 08:00.');
+  await end.fill('09:00');
+  await expect(page.locator('#schedule-hint')).toHaveText('Ежедневно в 08:00 и 09:00.');
   await end.fill('08:00');
   await page.locator('#preview-button').click();
   await expectInlineError(page, 'window-end', 'Выбери время позже начала в тот же день.');
@@ -1543,17 +1705,19 @@ test('hourly intervals and time boundaries are validated before making requests'
   await expectInlineError(page, 'window-end', 'Выбери время позже начала в тот же день.');
   await end.fill('');
   await expectInlineError(page, 'window-end', 'Укажи время окончания.');
-  await page.locator('#window-start').fill('');
-  await expectInlineError(page, 'window-start', 'Укажи время начала.');
+  await page.locator('#start-time').fill('');
+  await expectInlineError(page, 'start-time', 'Укажи время напоминания.', 'start-at-error');
   await page.locator('#save-button').click();
   expect(requests(fixture, 'POST', '/api/tma/reminder-preview')).toHaveLength(0);
   expect(requests(fixture, 'POST', '/api/tma/reminders')).toHaveLength(0);
   await page.locator('#use-hourly-window').uncheck();
+  await expectInlineError(page, 'start-time', 'Укажи время напоминания.', 'start-at-error');
+  await page.locator('#start-time').fill('08:00');
   await expect(page.locator('#reminder-form [aria-invalid="true"]')).toHaveCount(0);
   await page.locator('#save-button').click();
   await expect(content(page)).toBeVisible();
   expect(requests(fixture, 'POST', '/api/tma/reminders')[0].body).toMatchObject({
-    interval_hours: 1, window_start: null, window_end: null,
+    interval_hours: 1, window_end: null,
   });
 });
 

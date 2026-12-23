@@ -639,24 +639,26 @@ def test_hourly_reminder_preview_create_replay_and_edit(
     create_headers = {**headers, "Idempotency-Key": "hourly-test"}
     payload = {
         **build_create_reminder_request(
-            schedule_type="every_hours", interval_days=None
+            schedule_type="every_hours",
+            interval_days=None,
+            start_at="2099-06-10T08:15:00",
         ),
         "interval_hours": 4,
-        "window_start": "08:15",
         "window_end": "20:15",
     }
     preview = authenticated_client.post(
         "/api/tma/reminder-preview", headers=headers, json=payload
     )
     assert preview.status_code == 200
-    assert preview.json()["next_run_at"] == "2099-06-10T12:15:00+05:00"
+    assert preview.json()["next_run_at"] == "2099-06-10T08:15:00+05:00"
     assert preview.json()["period"] == "раз в 4 часа с 08:15 до 20:15"
 
     path = "/api/tma/reminders"
     created = authenticated_client.post(path, headers=create_headers, json=payload)
     assert created.status_code == 201
     result = created.json()
-    for key in ("interval_hours", "window_start", "window_end"):
+    assert "window_start" not in result
+    for key in ("interval_hours", "window_end"):
         assert result[key] == payload[key]
     assert result["next_run_at"] == preview.json()["next_run_at"]
     assert result["period"] == preview.json()["period"]
@@ -667,7 +669,7 @@ def test_hourly_reminder_preview_create_replay_and_edit(
     for change in (
         {"interval_hours": 5},
         {"window_end": "20:16"},
-        {"window_start": "08:00"},
+        {"start_at": "2099-06-10T08:00:00"},
     ):
         conflict = authenticated_client.post(
             path, headers=create_headers, json={**payload, **change}
@@ -678,7 +680,6 @@ def test_hourly_reminder_preview_create_replay_and_edit(
     edit = {
         **payload,
         "interval_hours": 5,
-        "window_start": None,
         "window_end": None,
         "start_at": "2099-06-20T10:10:00",
         "expected_revision": 1,
@@ -689,9 +690,10 @@ def test_hourly_reminder_preview_create_replay_and_edit(
     assert updated.status_code == 200
     saved = updated.json()
     assert saved["revision"] == 2
-    assert saved["start_at"] == saved["next_run_at"] == "2099-06-10T10:10:00+05:00"
+    assert saved["start_at"] == saved["next_run_at"] == "2099-06-20T10:10:00+05:00"
     assert saved["period"] == "раз в 5 часов"
-    assert saved["window_start"] is saved["window_end"] is None
+    assert "window_start" not in saved
+    assert saved["window_end"] is None
     assert authenticated_client.get(path, headers=headers).json() == [saved]
 
 
@@ -700,17 +702,21 @@ def test_hourly_reminder_preview_create_replay_and_edit(
     [
         ({"interval_hours": None}, 400),
         ({"interval_hours": 0}, 422),
+        ({"interval_hours": 24}, 422),
         ({"interval_hours": 876001}, 422),
         ({"interval_hours": 1.5}, 422),
         ({"interval_hours": True}, 422),
         ({"interval_hours": "4"}, 422),
-        ({"window_start": "08:00"}, 400),
-        ({"window_end": "18:00"}, 400),
-        ({"window_start": "8:00", "window_end": "18:00"}, 400),
-        ({"window_start": "02:60", "window_end": "18:00"}, 400),
-        ({"window_start": "08:00", "window_end": "24:00"}, 400),
-        ({"window_start": "08:00", "window_end": "08:00"}, 400),
-        ({"window_start": "20:00", "window_end": "08:00"}, 400),
+        ({"window_start": "08:00"}, 422),
+        ({"window_start": "08:00", "window_end": "18:00"}, 422),
+        ({"window_end": "8:00"}, 400),
+        ({"window_end": "15:60"}, 400),
+        ({"window_end": "24:00"}, 400),
+        ({"window_end": "12:12"}, 400),
+        ({"window_end": "08:00"}, 400),
+        ({"start_at": "2001-01-01T23:59:00"}, 400),
+        ({"start_at": "2099-06-10T12:12:01", "window_end": "18:00"}, 422),
+        ({"start_at": "9999-12-31T23:55:00", "timezone_name": "America/New_York"}, 400),
         ({"interval_days": 1}, 400),
         ({"schedule_type": "once"}, 400),
         (
@@ -718,7 +724,6 @@ def test_hourly_reminder_preview_create_replay_and_edit(
                 "schedule_type": "every_days",
                 "interval_days": 1,
                 "interval_hours": None,
-                "window_start": "08:00",
                 "window_end": "18:00",
             },
             400,
@@ -1194,9 +1199,17 @@ def test_preview_resolves_clock_changes_without_losing_selected_time(
     assert response.json().get("next_run_notice") == expected_notice
 
 
-def test_hourly_preview_reports_gap_for_the_slot_not_the_start_threshold(
+def test_hourly_preview_reports_gap_for_the_next_slot(
     authenticated_client,
+    monkeypatch,
 ):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat("2099-03-29T01:45:00+01:00").astimezone(tz)
+
+    monkeypatch.setattr(reminder_service_module, "datetime", Clock)
+    monkeypatch.setattr(scheduler_module, "datetime", Clock)
     response = authenticated_client.post(
         "/api/tma/reminder-preview",
         headers={TMA_INIT_DATA_HEADER: build_signed_init_data_for_chat(chat_id=100)},
@@ -1204,9 +1217,8 @@ def test_hourly_preview_reports_gap_for_the_slot_not_the_start_threshold(
             "reminder_text": "Перерыв",
             "schedule_type": "every_hours",
             "interval_hours": 1,
-            "window_start": "01:30",
             "window_end": "10:00",
-            "start_at": "2099-03-29T01:45:00",
+            "start_at": "2099-03-29T01:30:00",
             "timezone_name": "Europe/Berlin",
         },
     )

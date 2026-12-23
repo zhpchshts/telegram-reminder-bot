@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
 
+from app.calendar_trigger import build_hourly_trigger
 from app.config import APP_TIMEZONE_NAME
 from app.constants import (
     COMPLETION_REMINDER_TEXT_MAX_LENGTH,
@@ -46,7 +47,7 @@ from app.formatting import (
 )
 from app.reminder_mapping import build_reminder_read_data
 from app.reminder_models import ReminderCreateData, ReminderReadData, hourly_fields
-from app.schedule_calculations import resolve_local_datetime, validate_hourly_window
+from app.schedule_calculations import resolve_local_datetime
 from app.scheduler import (
     build_reminder_trigger,
     format_next_run_line,
@@ -138,7 +139,10 @@ def validate_reminder_kind(reminder_kind: str) -> None:
 
 
 def is_start_at_in_past(data: ReminderCreateData) -> bool:
-    start_at = resolve_local_datetime(data.start_at, ZoneInfo(data.timezone_name))
+    zone = ZoneInfo(data.timezone_name)
+    if data.schedule_type == "every_hours":
+        return data.start_at.date() < datetime.now(zone).date()
+    start_at = resolve_local_datetime(data.start_at, zone)
     return start_at.astimezone(timezone.utc) <= datetime.now(timezone.utc)
 
 
@@ -178,7 +182,16 @@ def validate_reminder_create_data(data: ReminderCreateData) -> None:
         validate_positive_int(
             data.interval_hours, "interval_hours", maximum=MAX_INTERVAL_HOURS
         )
-        validate_hourly_window(data.window_start, data.window_end)
+        try:
+            trigger = build_hourly_trigger(
+                start_at=data.start_at,
+                job_timezone=ZoneInfo(data.timezone_name),
+                **hourly_fields(data),
+            )
+            if trigger.get_next_fire_time(None, datetime.now(timezone.utc)) is None:
+                raise ValueError("Hourly schedule has no future occurrence.")
+        except OverflowError as error:
+            raise ValueError("start_at is out of range.") from error
         if any(
             field is not None
             for field in (
@@ -657,8 +670,13 @@ def _build_created_reminder_lines(
     elif once:
         answer_lines.append(f"Напомню {next_run}.")
     else:
-        if first_run != next_run and data.window_start is None:
-            answer_lines.append(f"Первое напоминание: {first_run}")
+        if first_run != next_run:
+            label = (
+                "Начало расписания"
+                if data.schedule_type == "every_hours"
+                else "Первое напоминание"
+            )
+            answer_lines.append(f"{label}: {first_run}")
         answer_lines.append(f"Следующее напоминание: {next_run}")
     answer_lines.append(f"Часовой пояс — {data.timezone_name}.")
     answer_lines.append(f"Номер напоминания — {reminder_id}.")

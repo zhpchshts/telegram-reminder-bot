@@ -93,6 +93,29 @@ def _delete_prepared_weather_reports_for_reminder(
     )
 
 
+def _hourly_tracking_start(
+    connection: sqlite3.Connection, *, chat_id: int, reminder_id: int | None = None
+) -> str:
+    # Capture the inclusive boundary after acquiring the write lock. Rounding
+    # down here would make a slot just before this revision eligible again.
+    now = datetime.now(UTC)
+    if reminder_id is None or now.microsecond:
+        return now.isoformat()
+
+    # Editing clears the watermark. Exclude an already handled slot even if
+    # the clock reads exactly the same instant across successive edits.
+    after_slot = (now + timedelta(microseconds=1)).isoformat()
+    handled = connection.execute(
+        """
+        SELECT 1 FROM reminders
+        WHERE id = ? AND chat_id = ?
+          AND (last_handled_scheduled_for_utc = ? OR delivery_tracking_started_at_utc = ?)
+        """,
+        (reminder_id, chat_id, now.isoformat(), after_slot),
+    ).fetchone()
+    return after_slot if handled is not None else now.isoformat()
+
+
 def _create_reminder_in_db(
     *,
     chat_id: int,
@@ -159,6 +182,10 @@ def _create_reminder_in_db(
                 "Чтобы создать ещё одно, удали ненужное."
             )
 
+        if schedule_type == "every_hours":
+            delivery_tracking_started_at_utc = _hourly_tracking_start(
+                connection, chat_id=chat_id
+            )
         cursor = connection.execute(
             """
             INSERT INTO reminders (
@@ -418,6 +445,10 @@ def update_reminder_in_db(
 
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if schedule_type == "every_hours":
+            delivery_tracking_started_at_utc = _hourly_tracking_start(
+                connection, chat_id=chat_id, reminder_id=reminder_id
+            )
         cursor = connection.execute(
             """
             UPDATE reminders

@@ -272,55 +272,12 @@
                   name="interval_hours"
                   type="number"
                   min="1"
-                  max="876000"
+                  max="23"
                   step="1"
                   inputmode="numeric"
                 />
                 <span id="interval-hours-error" class="field-error" hidden></span>
               </label>
-
-              <div class="auto-delete-field">
-                <label class="auto-delete-title" for="use-hourly-window">
-                  Напоминать только в указанные часы
-                </label>
-                <label class="auto-delete-switch" for="use-hourly-window">
-                  <input
-                    id="use-hourly-window"
-                    type="checkbox"
-                    role="switch"
-                    aria-controls="hourly-window-fields"
-                    aria-describedby="schedule-hint"
-                  />
-                  <span class="auto-delete-switch-track" aria-hidden="true"></span>
-                </label>
-              </div>
-
-              <div id="hourly-window-fields" class="start-at-grid" hidden>
-                <label class="field compact-field">
-                  <span id="window-start-label">С</span>
-                  <input
-                    id="window-start"
-                    name="window_start"
-                    type="time"
-                    value="08:00"
-                    aria-labelledby="window-start-label"
-                    aria-describedby="window-start-error schedule-hint"
-                  />
-                  <span id="window-start-error" class="field-error" hidden></span>
-                </label>
-                <label class="field compact-field">
-                  <span id="window-end-label">До</span>
-                  <input
-                    id="window-end"
-                    name="window_end"
-                    type="time"
-                    value="22:00"
-                    aria-labelledby="window-end-label"
-                    aria-describedby="window-end-error schedule-hint"
-                  />
-                  <span id="window-end-error" class="field-error" hidden></span>
-                </label>
-              </div>
             </div>
 
             <div id="interval-days-field" class="field conditional-field">
@@ -430,12 +387,41 @@
               </div>
 
               <span id="start-at-hint" class="field-hint"></span>
-              <span id="schedule-hint" class="field-hint" aria-live="polite" hidden></span>
               <span id="start-at-error" class="field-error" hidden></span>
+              <div id="hourly-limit" class="field-grid" hidden>
+                <div class="auto-delete-field">
+                  <label class="auto-delete-title" for="use-hourly-window">
+                    Напоминать только до указанного времени
+                  </label>
+                  <label class="auto-delete-switch" for="use-hourly-window">
+                    <input
+                      id="use-hourly-window"
+                      type="checkbox"
+                      role="switch"
+                      aria-controls="hourly-window-fields"
+                      aria-describedby="schedule-hint"
+                    />
+                    <span class="auto-delete-switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+                <label id="hourly-window-fields" class="field" hidden>
+                  <span id="window-end-label">До скольки напоминать</span>
+                  <input
+                    id="window-end"
+                    name="window_end"
+                    type="time"
+                    value="22:00"
+                    aria-labelledby="window-end-label"
+                    aria-describedby="window-end-error schedule-hint"
+                  />
+                  <span id="window-end-error" class="field-error" hidden></span>
+                </label>
+              </div>
+              <span id="schedule-hint" class="field-hint" aria-live="polite" hidden></span>
             </div>
 
             <div id="next-notification-field" class="field" hidden>
-              <span>Следующее напоминание</span>
+              <span id="next-notification-label">Следующее напоминание</span>
               <span
                 id="next-notification-value"
                 class="field-hint"
@@ -483,7 +469,10 @@
             <span id="completion-repeat-label">Интервал повтора</span>
             <select id="completion-repeat-interval" name="repeat_interval_minutes" aria-labelledby="completion-repeat-label" aria-describedby="completion-repeat-hint completion-repeat-interval-error"></select>
             <span id="completion-repeat-interval-error" class="field-error" hidden></span>
-            <span id="completion-repeat-hint" class="field-hint">Бот заменит предыдущее сообщение новым.</span>
+            <span id="completion-repeat-hint" class="field-hint">
+              Бот заменит предыдущее сообщение новым.
+              <span id="hourly-completion-hint" hidden>Когда придёт следующее напоминание по расписанию, повторы предыдущего прекратятся.</span>
+            </span>
           </label>
 
           <div id="auto-delete-field" class="auto-delete-field">

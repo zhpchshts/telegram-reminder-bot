@@ -21,6 +21,7 @@ from app import database as database_module
 from app import completion_service as completion_service_module
 from app import reminder_service as reminder_service_module
 from app import scheduler as scheduler_module
+from app.calendar_trigger import is_current_hourly_occurrence, is_within_hourly_window
 from app.constants import REMINDER_KIND_TEXT, REMINDER_KIND_WEATHER
 from app.scheduler import (
     build_reminder_message,
@@ -402,6 +403,27 @@ def test_hourly_interval_keeps_elapsed_hours_over_midnight_and_dst(
     assert preview.isoformat(timespec="minutes") == following
 
 
+def test_hourly_interval_preserves_explicit_second_fold_after_reload() -> None:
+    zone = ZoneInfo("Europe/Berlin")
+    selected = datetime(2026, 10, 25, 2, 30, fold=1, tzinfo=zone)
+    before = datetime.fromisoformat("2026-10-24T22:00:00Z")
+    first = datetime.fromisoformat("2026-10-25T01:30:00Z")
+    # A live request carries ZoneInfo. SQLite retains only the numeric offset.
+    for anchor in (selected, datetime.fromisoformat(selected.isoformat())):
+        fields = dict(
+            schedule_type="every_hours",
+            start_at=anchor,
+            timezone_name=zone.key,
+            interval_hours=5,
+        )
+        initial = scheduler_module.get_next_run_at_for_schedule(**fields, now=before)
+        assert initial.astimezone(timezone.utc) == first
+        following = scheduler_module.get_next_run_at_for_schedule(
+            **fields, now=first + timedelta(seconds=1)
+        )
+        assert following.astimezone(timezone.utc) == first + timedelta(hours=5)
+
+
 @pytest.mark.parametrize(
     ("start", "end", "expected"),
     [
@@ -463,6 +485,94 @@ def test_hourly_window_resolves_dst_without_duplicates_or_out_of_range_times(
         None, initial.astimezone(timezone.utc) + timedelta(seconds=1)
     )
     assert after_restart.isoformat() == second.isoformat()
+
+
+@pytest.mark.parametrize(
+    ("instant", "expected"),
+    [
+        ("2026-10-25T02:30:59.999999+02:00", True),
+        ("2026-10-25T02:31:00+02:00", False),
+        ("2026-10-25T02:00:00+01:00", False),
+        ("2026-10-25T02:30:00+01:00", False),
+        ("2026-03-29T03:00:00+02:00", False),
+    ],
+)
+def test_hourly_window_does_not_reopen_or_extend_past_missing_end(
+    instant, expected
+) -> None:
+    zone = ZoneInfo("Europe/Berlin")
+    now = datetime.fromisoformat(instant).astimezone(timezone.utc)
+    fields = dict(
+        timezone_name=zone.key,
+        interval_hours=1,
+        window_start="01:30",
+        window_end="02:30",
+    )
+    assert is_within_hourly_window(now, zone, "01:30", "02:30") is expected
+    # 00:30 UTC is the last planned slot on both dates, at local 01:30 in
+    # spring and the first 02:30 in autumn.
+    scheduled = now.replace(hour=0, minute=30, second=0, microsecond=0)
+    assert (
+        is_current_hourly_occurrence(scheduled_for_utc=scheduled, now=now, **fields)
+        is expected
+    )
+    reminder = replace(
+        build_reminder_data(
+            schedule_type="every_hours",
+            interval_days=None,
+            start_at=scheduled.astimezone(zone),
+            tracking_started_at=scheduled,
+        ),
+        **fields,
+    )
+    due = scheduler_module.get_latest_unhandled_run_at(reminder, now=now)
+    assert due == (scheduled if expected else None)
+
+
+def test_hourly_window_respects_local_start_during_repeated_hour() -> None:
+    zone = ZoneInfo("Europe/Berlin")
+    first = datetime.fromisoformat("2026-10-25T02:15:00+02:00")
+    second = datetime.fromisoformat("2026-10-25T02:15:00+01:00")
+    assert not is_within_hourly_window(first, zone, "02:30", "04:00")
+    assert not is_within_hourly_window(second, zone, "02:30", "04:00")
+    assert is_within_hourly_window(second.replace(minute=45), zone, "02:30", "04:00")
+
+
+def test_hourly_window_uses_only_first_start_even_with_second_fold_offset() -> None:
+    first = datetime.fromisoformat("2026-10-25T02:30:00+02:00")
+    second = datetime.fromisoformat("2026-10-25T02:30:00+01:00")
+    trigger = scheduler_module.build_reminder_trigger(
+        schedule_type="every_hours",
+        interval_hours=1,
+        window_start="02:30",
+        window_end="04:00",
+        start_at=second,
+        timezone_name="Europe/Berlin",
+    )
+    assert trigger.get_next_fire_time(None, first).isoformat() == first.isoformat()
+    following = trigger.get_next_fire_time(None, second)
+    assert following.isoformat() == "2026-10-25T03:30:00+01:00"
+
+
+@pytest.mark.parametrize("timezone_name", ["UTC", "Etc/GMT-4"])
+def test_hourly_recovery_includes_first_representable_instant(timezone_name) -> None:
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    # At UTC+04, midnight itself falls before year 1 in UTC but 04:00 is valid.
+    reminder = replace(
+        build_reminder_data(
+            schedule_type="every_hours",
+            interval_days=None,
+            timezone_name=timezone_name,
+            start_at=earliest.astimezone(ZoneInfo(timezone_name)),
+            tracking_started_at=earliest,
+        ),
+        interval_hours=4,
+        window_start="00:00",
+        window_end="08:00",
+    )
+    assert (
+        scheduler_module.get_latest_unhandled_run_at(reminder, now=earliest) == earliest
+    )
 
 
 def test_reconciler_only_replaces_missing_or_stale_revision_job(monkeypatch) -> None:
@@ -932,6 +1042,34 @@ def test_hourly_window_restart_at_night_schedules_next_morning(
     asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
     asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
     assert [message["text"] for message in bot.messages] == ["🔔 Перерыв"]
+
+
+def test_hourly_catchup_seconds_before_next_slot_delivers_both(
+    monkeypatch, tmp_path, scheduler_clock
+) -> None:
+    use_scheduler_test_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(scheduler_module, "scheduler", FakeScheduler())
+    monkeypatch.setattr(database_module, "datetime", scheduler_clock)
+    start = scheduler_clock.current = datetime(2026, 7, 18, 8, tzinfo=timezone.utc)
+    reminder_id = database_module.create_reminder_in_db(
+        chat_id=100,
+        reminder_text="Перерыв",
+        schedule_type="every_hours",
+        interval_hours=1,
+        window_start="08:00",
+        window_end="09:00",
+        start_at=start,
+        timezone="UTC",
+    )
+    bot = FakeBot()
+    next_slot = start + timedelta(hours=1)
+    scheduler_clock.current = bot.sent_at = next_slot - timedelta(seconds=2)
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert len(bot.messages) == 1
+    scheduler_clock.current = bot.sent_at = next_slot
+    asyncio.run(scheduler_module.run_scheduled_reminder(bot, reminder_id))
+    asyncio.run(scheduler_module.process_due_reminder_deliveries(bot))
+    assert len(bot.messages) == 2
 
 
 def test_hourly_recovery_keeps_phase_after_a_long_outage() -> None:

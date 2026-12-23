@@ -741,21 +741,16 @@ def get_reminder_occurrence_handling_state(
     return "unhandled"
 
 
+def _get_chat_timezone(connection: sqlite3.Connection, chat_id: int) -> str | None:
+    row = connection.execute(
+        "SELECT timezone FROM chat_settings WHERE chat_id = ?", (chat_id,)
+    ).fetchone()
+    return str(row["timezone"]) if row else None
+
+
 def get_chat_timezone(chat_id: int) -> str | None:
     with get_connection() as connection:
-        row = connection.execute(
-            """
-            SELECT timezone
-            FROM chat_settings
-            WHERE chat_id = ?
-            """,
-            (chat_id,),
-        ).fetchone()
-
-    if not row:
-        return None
-
-    return str(row["timezone"])
+        return _get_chat_timezone(connection, chat_id)
 
 
 def set_chat_timezone(chat_id: int, timezone: str) -> None:
@@ -885,7 +880,7 @@ def _close_obsolete_chat_deliveries(
         (now_utc, chat_id, through_utc, through_utc),
     )
     # A 'completing' occurrence already records the user's confirmation.
-    # If its final message was sent, normal finalization only updates SQLite.
+    # After the Telegram edit or a legacy send, finalization only updates SQLite.
     connection.execute(
         """
         UPDATE reminder_completion_occurrences
@@ -1806,6 +1801,7 @@ def _enqueue_cancelled_completion_checkpoints(
         FROM reminder_completion_occurrences
         WHERE reminder_id = ? AND status = 'completing'
           AND completion_message_id IS NOT NULL
+          AND completion_message_id IS NOT current_message_id
           AND completion_message_sent_at_utc IS NOT NULL
         """,
         (reminder_id,),
@@ -2568,8 +2564,8 @@ def complete_completion_occurrence(
         )
 
         if int(reminder["delete_after_two_days"] or 0) == 1:
-            cursor = connection.execute(
-                """
+            completing = connection.execute(
+                f"""
                 UPDATE reminder_completion_occurrences
                 SET status = 'completing', current_message_id = ?,
                     current_message_sent_at_utc = ?,
@@ -2583,11 +2579,12 @@ def complete_completion_occurrence(
                     completion_next_attempt_at_utc = NULL,
                     completion_attempts = 0,
                     completion_last_error = NULL,
-                    completion_delivery_status = 'pending',
+                    completion_delivery_status = 'pending_edit',
                     completion_callback_message_id = ?,
                     completion_callback_message_sent_at_utc = ?,
                     updated_at_utc = ?
                 WHERE id = ? AND status IN ('pending', 'active')
+                RETURNING {COMPLETION_OCCURRENCE_COLUMNS}
                 """,
                 (
                     current_message_id,
@@ -2600,9 +2597,12 @@ def complete_completion_occurrence(
                     completed_at_utc,
                     occurrence_id,
                 ),
-            )
-            if cursor.rowcount != 1:
+            ).fetchone()
+            if completing is None:
                 return {"outcome": "inactive", "occurrence": occurrence}
+            _enqueue_occurrence_source_messages(
+                connection, completing, now=completed_at
+            )
             if (
                 previous is not None
                 and previous["current_message_id"] is not None
@@ -2662,6 +2662,8 @@ def complete_completion_occurrence(
             "chat_id": chat_id,
             "message_id": current_message_id,
             "rendered_text": str(occurrence["rendered_text"]),
+            "completed_at_utc": completed_at_utc,
+            "chat_timezone": _get_chat_timezone(connection, chat_id),
             "previous": previous,
         }
 
@@ -2763,10 +2765,17 @@ def claim_completion_publication(
                     )
                     return {"outcome": "retry_scheduled"}
 
+            # Older versions waited for a separate confirmation before queuing
+            # deletions. Resume an unsent confirmation as an in-place edit.
+            if occurrence["completion_delivery_status"] != "pending_edit":
+                _enqueue_occurrence_source_messages(connection, occurrence, now=now)
+
         cursor = connection.execute(
             """
             UPDATE reminder_completion_occurrences
             SET completion_claim_token = ?, completion_claimed_at_utc = ?,
+                completion_delivery_status = CASE WHEN completion_message_id IS NULL
+                    THEN 'pending_edit' ELSE completion_delivery_status END,
                 completion_attempts = completion_attempts + ?,
                 completion_next_attempt_at_utc = NULL, updated_at_utc = ?
             WHERE id = ? AND status = 'completing'
@@ -2787,6 +2796,7 @@ def claim_completion_publication(
             "outcome": "claimed",
             "occurrence": claimed,
             "can_send": can_send,
+            "chat_timezone": _get_chat_timezone(connection, int(claimed["chat_id"])),
         }
 
 
@@ -2822,12 +2832,13 @@ def checkpoint_completion_message(
             UPDATE reminder_completion_occurrences
             SET completion_message_id = ?,
                 completion_message_sent_at_utc = ?,
-                completion_delivery_status = 'sent', updated_at_utc = ?
+                completion_delivery_status = CASE WHEN current_message_id = ?
+                    THEN 'edited' ELSE 'sent' END, updated_at_utc = ?
             WHERE id = ? AND status = 'completing'
               AND completion_claim_token = ?
               AND completion_message_id IS NULL
             """,
-            (message_id, sent_at_utc, now_utc, occurrence_id, claim_token),
+            (message_id, sent_at_utc, message_id, now_utc, occurrence_id, claim_token),
         )
         return "checkpointed" if cursor.rowcount == 1 else "stale"
 
@@ -2870,7 +2881,13 @@ def _enqueue_occurrence_source_messages(
     current_sent_at = occurrence["current_message_sent_at_utc"]
     if current_message_id is not None and current_sent_at is not None:
         sent_at = datetime.fromisoformat(str(current_sent_at))
-        messages[int(current_message_id)] = (sent_at, now)
+        # A legacy separate confirmation replaces the source immediately.
+        delete_at = (
+            now
+            if occurrence["completion_message_id"] not in (None, current_message_id)
+            else sent_at + MESSAGE_DELETION_DELAY
+        )
+        messages[int(current_message_id)] = (sent_at, delete_at)
 
     callback_message_id = occurrence["completion_callback_message_id"]
     callback_sent_at = occurrence["completion_callback_message_sent_at_utc"]
@@ -2927,29 +2944,26 @@ def finalize_completion_publication(
         if not _can_publish_completion_occurrence(reminder, occurrence):
             return False
 
-        _enqueue_occurrence_source_messages(
-            connection,
-            occurrence,
-            now=now,
-        )
-        final_sent_at = datetime.fromisoformat(
-            str(occurrence["completion_message_sent_at_utc"])
-        )
-        _enqueue_reminder_message_deletion(
-            connection,
-            reminder_id=int(occurrence["reminder_id"]),
-            chat_id=int(occurrence["chat_id"]),
-            message_id=int(occurrence["completion_message_id"]),
-            sent_at=final_sent_at,
-            delete_at=final_sent_at + MESSAGE_DELETION_DELAY,
-        )
+        if occurrence["completion_message_id"] != occurrence["current_message_id"]:
+            # Finish a separate message checkpointed before the upgrade.
+            _enqueue_occurrence_source_messages(connection, occurrence, now=now)
+            final_sent_at = datetime.fromisoformat(
+                str(occurrence["completion_message_sent_at_utc"])
+            )
+            _enqueue_reminder_message_deletion(
+                connection,
+                reminder_id=int(occurrence["reminder_id"]),
+                chat_id=int(occurrence["chat_id"]),
+                message_id=int(occurrence["completion_message_id"]),
+                sent_at=final_sent_at,
+                delete_at=final_sent_at + MESSAGE_DELETION_DELAY,
+            )
         cursor = connection.execute(
             """
             UPDATE reminder_completion_occurrences
             SET status = 'completed',
                 current_message_id = completion_message_id,
                 current_message_sent_at_utc = completion_message_sent_at_utc,
-                completion_delivery_status = 'sent',
                 completion_claim_token = NULL,
                 completion_claimed_at_utc = NULL,
                 completion_next_attempt_at_utc = NULL,

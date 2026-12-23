@@ -229,7 +229,7 @@ test('weather and completion options are exclusive and preview matches saved pay
   await page.locator('#delete-after-two-days').check();
   await page.locator('#preview-button').click();
   await expect(page.locator('#preview .reminder-chip, #preview .reminder-auto-delete')).toHaveText([
-    'Каждые 30 минут до выполнения', 'Автоудаление через 2 дня после отметки',
+    'Каждые 30 минут до выполнения', 'Автоудаление через 2 дня после отправки',
   ]);
   await expectIcon(page.locator('#preview .reminder-chip'), 'check-square');
   await expectIcon(page.locator('#preview .reminder-auto-delete'), 'trash');
@@ -238,7 +238,7 @@ test('weather and completion options are exclusive and preview matches saved pay
   await expect(page.locator('#preview')).not.toContainText('Один раз');
   await page.locator('#save-button').click();
   await expect(card(page)).toContainText('Каждые 30 минут до выполнения');
-  await expect(card(page)).toContainText('Автоудаление через 2 дня после отметки');
+  await expect(card(page)).toContainText('Автоудаление через 2 дня после отправки');
   await expectIcon(content(page).locator('.reminder-chip'), 'check-square');
   await expect(content(page).locator('use[href="#icon-repeat"]')).toHaveCount(0);
   expect(fixture.store.reminders[0]).toMatchObject({ requires_completion: true, repeat_interval_minutes: 30 });
@@ -1811,7 +1811,7 @@ test('compact cards keep six lines and show the fourth delivery on a 390px phone
   await expect(second.locator('.reminder-last-sent')).toHaveCSS('color', muted);
   await expect(second.locator(':scope > *')).toHaveText([
     'Полить цветы', '07:00 · 20 мая 2035', 'Каждые 3 дн.', 'Каждый час до выполнения',
-    'Автоудаление через 2 дня после отметки', 'Отправлено в 07:00 · 17 мая 2035',
+    'Автоудаление через 2 дня после отправки', 'Отправлено в 07:00 · 17 мая 2035',
   ]);
   for (const date of [second.locator('.reminder-next-run time'), second.locator('.reminder-last-sent time')]) {
     await expect(date).toHaveCSS('font-size', '14px');
@@ -2158,7 +2158,7 @@ test('switch help ignores hover and supports click, keyboard focus and updated d
   await page.locator('#requires-completion').check();
   await button.focus();
   await expect(explanation).toBeVisible();
-  await expect(button).toHaveAccessibleDescription('Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки.');
+  await expect(button).toHaveAccessibleDescription('Напоминание останется в чате до выполнения. Бот удалит его примерно через 2 дня после последней отправки.');
   await page.keyboard.press('Escape');
   await expect(explanation).toBeHidden();
   await expect(button).toBeFocused();

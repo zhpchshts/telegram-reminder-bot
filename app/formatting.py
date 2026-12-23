@@ -7,6 +7,7 @@ from aiogram.utils.formatting import Italic, Text
 
 from app.calendar_trigger import iter_hourly_window_times
 from app.constants import (
+    COMPLETION_MESSAGE_SUFFIX,
     COMPLETION_REPEAT_INTERVAL_OPTIONS,
     LAST_DAY_OF_MONTH,
     MONTH_NAMES_RU,
@@ -18,6 +19,16 @@ from app.constants import (
 from app.reminder_models import ReminderReadData, hourly_fields, schedule_start_at
 
 LATE_REMINDER_NOTICE_THRESHOLD = timedelta(minutes=5)
+
+
+def format_completed_reminder(
+    text: str, completed_at_utc: datetime, timezone_name: str
+) -> str:
+    local = completed_at_utc.astimezone(ZoneInfo(timezone_name))
+    marked = f"{text}{COMPLETION_MESSAGE_SUFFIX}"
+    dated = f"{marked} {local.day} {MONTH_NAMES_RU[local.month]} в {local:%H:%M}"
+    # Some legacy reminders only have room for the original short mark.
+    return dated if len(dated) <= TELEGRAM_MESSAGE_MAX_LENGTH else marked
 
 
 def format_late_reminder_notice(

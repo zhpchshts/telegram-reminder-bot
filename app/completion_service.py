@@ -16,8 +16,8 @@ from aiogram.exceptions import (
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.calendar_trigger import is_current_hourly_occurrence
+from app.config import APP_TIMEZONE_NAME
 from app.constants import (
-    COMPLETION_MESSAGE_SUFFIX,
     COMPLETION_PUBLICATION_MAX_ATTEMPTS,
     TELEGRAM_MESSAGE_MAX_LENGTH,
 )
@@ -39,7 +39,11 @@ from app.database import (
     reschedule_completion_occurrence_after_error,
     stop_completion_repeats_outside_window,
 )
-from app.formatting import format_late_reminder_notice, text_reminder_payload
+from app.formatting import (
+    format_completed_reminder,
+    format_late_reminder_notice,
+    text_reminder_payload,
+)
 from app.reminder_mapping import build_reminder_read_data, parse_utc_datetime
 from app.reminder_models import ReminderReadData
 from app.schedule_calculations import get_equivalent_occurrence_times
@@ -490,6 +494,19 @@ async def finalize_terminal_completion_error(
         )
 
 
+async def edit_completion_message(
+    bot: Bot, *, chat_id: int, message_id: int, text: str
+) -> None:
+    try:
+        await bot.edit_message_text(
+            chat_id=chat_id, message_id=message_id, text=text, reply_markup=None
+        )
+    except TelegramBadRequest as error:
+        # The previous edit may have succeeded before a timeout or restart.
+        if "message is not modified" not in error.message.casefold():
+            raise
+
+
 async def publish_completion_occurrence(bot: Bot, occurrence_id: int) -> str:
     now = datetime.now(timezone.utc)
     claim_token = uuid4().hex
@@ -507,22 +524,31 @@ async def publish_completion_occurrence(bot: Bot, occurrence_id: int) -> str:
     occurrence = claim["occurrence"]
     message_id = occurrence["completion_message_id"]
     if message_id is None:
-        completed_text = f"{occurrence['rendered_text']}{COMPLETION_MESSAGE_SUFFIX}"
+        message_id = int(occurrence["current_message_id"])
+        chat_id = int(occurrence["chat_id"])
+        completed_at = parse_utc_datetime(occurrence["completed_at_utc"])
+        completed_text = format_completed_reminder(
+            str(occurrence["rendered_text"]),
+            completed_at,
+            claim["chat_timezone"] or APP_TIMEZONE_NAME,
+        )
         if not claim["can_send"] or len(completed_text) > TELEGRAM_MESSAGE_MAX_LENGTH:
             await finalize_terminal_completion_error(
                 occurrence=occurrence,
                 claim_token=claim_token,
             )
+            if len(completed_text) > TELEGRAM_MESSAGE_MAX_LENGTH:
+                await remove_message_keyboard_best_effort(
+                    bot, chat_id=chat_id, message_id=message_id
+                )
             return "completed"
         try:
-            message = await bot.send_message(
-                chat_id=int(occurrence["chat_id"]),
-                text=completed_text,
+            await edit_completion_message(
+                bot, chat_id=chat_id, message_id=message_id, text=completed_text
             )
         except Exception as error:
             attempts = int(occurrence["completion_attempts"] or 0)
             failed_at = datetime.now(timezone.utc)
-            completed_at = parse_utc_datetime(occurrence["completed_at_utc"])
             retry_at = next_completion_publication_retry_at(completed_at, failed_at)
             if attempts >= COMPLETION_PUBLICATION_MAX_ATTEMPTS or retry_at is None:
                 await finalize_terminal_completion_error(
@@ -541,37 +567,23 @@ async def publish_completion_occurrence(bot: Bot, occurrence_id: int) -> str:
             )
             return "publication_rescheduled"
 
-        sent_at = get_sent_at(message)
         try:
             checkpoint_outcome = await asyncio.to_thread(
                 checkpoint_completion_message,
                 occurrence_id=occurrence_id,
                 claim_token=claim_token,
-                message_id=message.message_id,
-                sent_at=sent_at,
+                message_id=message_id,
+                sent_at=parse_utc_datetime(occurrence["current_message_sent_at_utc"]),
             )
         except Exception:
             LOGGER.exception(
-                "Completion checkpoint failed after Telegram send: occurrence_id=%s message_id=%s",
+                "Completion checkpoint failed after Telegram edit: occurrence_id=%s message_id=%s",
                 occurrence_id,
-                message.message_id,
+                message_id,
             )
-            await delete_message_best_effort(
-                bot,
-                chat_id=int(occurrence["chat_id"]),
-                message_id=message.message_id,
-                reason="completion_checkpoint_error",
-            )
-            return "sent_unrecorded"
+            return "edit_unrecorded"
         if checkpoint_outcome not in {"checkpointed", "checkpointed_same"}:
-            await delete_message_best_effort(
-                bot,
-                chat_id=int(occurrence["chat_id"]),
-                message_id=message.message_id,
-                reason=f"completion_checkpoint_{checkpoint_outcome}",
-            )
-            return "sent_unrecorded"
-        message_id = message.message_id
+            return "edit_unrecorded"
 
     finalized = await asyncio.to_thread(
         finalize_completion_publication,
@@ -587,7 +599,7 @@ async def publish_completion_occurrence(bot: Bot, occurrence_id: int) -> str:
         occurrence_id,
         message_id,
     )
-    return "sent_unrecorded"
+    return "edit_unrecorded"
 
 
 async def process_due_completion_occurrences(bot: Bot) -> None:
@@ -746,16 +758,19 @@ async def finish_completion_callback(bot: Bot, result: dict[str, object]) -> Non
             reason="fast_pending_completion",
         )
         current_message_id = int(result["message_id"])
-        rendered_text = str(result["rendered_text"])
-        completed_text = f"{rendered_text}{COMPLETION_MESSAGE_SUFFIX}"
+        completed_text = format_completed_reminder(
+            str(result["rendered_text"]),
+            parse_utc_datetime(result["completed_at_utc"]),
+            str(result["chat_timezone"] or APP_TIMEZONE_NAME),
+        )
         edited = False
         if len(completed_text) <= TELEGRAM_MESSAGE_MAX_LENGTH:
             try:
-                await bot.edit_message_text(
+                await edit_completion_message(
+                    bot,
                     chat_id=chat_id,
                     message_id=current_message_id,
                     text=completed_text,
-                    reply_markup=None,
                 )
                 edited = True
             except TelegramAPIError:

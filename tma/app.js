@@ -1412,7 +1412,7 @@ function updateCompletionFields() {
   elements.nextNotificationLabel.textContent = getNotificationLabel(false);
   if (elements.autoDeleteTooltip) {
     elements.autoDeleteTooltip.textContent = isEnabled
-      ? "Напоминание останется в чате до выполнения. Бот удалит сообщение «Выполнено» примерно через 2 дня после его отправки."
+      ? "Напоминание останется в чате до выполнения. Бот удалит его примерно через 2 дня после последней отправки."
       : "Бот удалит сообщение из чата примерно через 2 дня после отправки. Расписание сохранится.";
   }
   if (elements.completionRepeatField) {
@@ -2017,7 +2017,7 @@ function appendReminderSchedule(container, reminder, kind = reminder.reminder_ki
         "reminder-auto-delete",
         "trash",
         reminder.requires_completion
-          ? "Автоудаление через 2 дня после отметки"
+          ? "Автоудаление через 2 дня после отправки"
           : "Автоудаление через 2 дня",
       ),
     );

@@ -4,6 +4,7 @@ import html
 import pytest
 
 from app.formatting import (
+    format_completed_reminder,
     format_datetime_ru,
     format_period_line,
     format_reminder_read_data_for_list,
@@ -20,6 +21,18 @@ def test_delivery_markers_respect_legacy_message_length(repeat, marker) -> None:
     assert text_reminder_payload(text, repeat=repeat) == {"text": marker + text}
     full = "я" * 4096
     assert text_reminder_payload(full, repeat=repeat) == {"text": full}
+
+
+def test_completion_date_fits_at_telegram_limit_without_truncating_reminder() -> None:
+    completed_at = datetime(2026, 12, 31, 21, 5, tzinfo=timezone.utc)
+    suffix = "\n\n✅ Выполнено 1 января в 00:05"
+    text = "я" * (4096 - len(suffix))
+    assert (
+        format_completed_reminder(text, completed_at, "Europe/Moscow") == text + suffix
+    )
+    assert format_completed_reminder(text + "!", completed_at, "Europe/Moscow") == (
+        text + "!\n\n✅ Выполнено"
+    )
 
 
 def test_format_datetime_ru() -> None:

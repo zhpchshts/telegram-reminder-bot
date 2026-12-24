@@ -32,6 +32,20 @@ if [[ $# -ne 1 || ! ${1:-} =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "Usage: $0 sha256:<64 lowercase hex digits from a successful CI run>" >&2
     exit 1
 fi
+LOCK_FILE="/opt/.deploy-telegram-reminder-bot.lock"
+if [[ -L "$LOCK_FILE" || ( -e "$LOCK_FILE" && ! -f "$LOCK_FILE" ) ]]; then
+    echo "Unsafe deployment lock: $LOCK_FILE" >&2
+    exit 1
+fi
+exec 9>>"$LOCK_FILE"
+flock -n -E 75 9 || {
+    status=$?
+    if [[ "$status" -eq 75 ]]; then
+        echo "Deployment or maintenance already in progress; retry later." >&2
+    fi
+    exit "$status"
+}
+
 export REMINDER_BOT_IMAGE="$IMAGE_REPOSITORY@$1"
 
 if ! [[ "$READINESS_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then

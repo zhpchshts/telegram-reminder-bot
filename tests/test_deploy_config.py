@@ -278,6 +278,9 @@ def _simulate_deploy(
     script = (PROJECT_ROOT / "scripts" / "deploy-docker.sh").read_text(encoding="utf-8")
     assert 'PROJECT_DIR="/opt/telegram-reminder-bot"' in script
     script = script.replace("/opt/telegram-reminder-bot", "$PWD")
+    lock = "/opt/.deploy-telegram-reminder-bot.lock"
+    assert f'LOCK_FILE="{lock}"' in script
+    script = script.replace(lock, "$PWD/deploy.lock")
     # Deny access to real commands. FD 3 records calls even inside substitutions.
     commands = r"""
 PATH=/nonexistent
@@ -286,6 +289,14 @@ unset REMINDER_BOT_READINESS_TIMEOUT_SECONDS REMINDER_BOT_IMAGE
 exec 3>&1
 fault=$1 stub_revision=$2 running=$3
 shift 3
+flock() {
+    echo "flock $*" >&3
+    [[ "$*" == "-n -E 75 9" ]] && : >&9 || return 64
+    case "$fault" in
+        busy) return 75 ;;
+        lock_error) return 66 ;;
+    esac
+}
 runuser() {
     shift 4
     echo "git $*" >&3
@@ -323,6 +334,24 @@ docker() {
 }
 """
     return _run_bash(commands + script, fault, _REVISION, running, *args, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(("fault", "status"), [("busy", 75), ("lock_error", 66)])
+def test_deploy_lock_failure_stops_before_git_or_docker(
+    tmp_path, fault, status
+) -> None:
+    result = _simulate_deploy(tmp_path, _DIGEST, fault=fault)
+    assert result.returncode == status, result.stderr
+    assert result.stdout.splitlines() == ["flock -n -E 75 9"]
+    assert ("already in progress" in result.stderr) == (fault == "busy")
+
+
+def test_deploy_rejects_nonregular_lock(tmp_path: Path) -> None:
+    (tmp_path / "deploy.lock").mkdir()
+    result = _simulate_deploy(tmp_path, _DIGEST)
+    assert result.returncode == 1
+    assert "Unsafe deployment lock" in result.stderr
+    assert not result.stdout
 
 
 def test_deploy_pulls_verified_image_and_preserves_rollback(tmp_path: Path) -> None:
